@@ -71,7 +71,7 @@ JSON output only (default `--format json` from the shared parser). Exactly **one
 | Mode | Behaviour |
 |---|---|
 | `--staged` | Default when no other mode is set. Scan the index: staged post-image text plus `git diff --cached --name-status` paths and staged symlink targets. |
-| `--tracked` | Every path in `git ls-files` at `HEAD`. For each UTF-8 file, load `git show HEAD:path` and run `item_path` on the full text. Run `fingerprint` on prose files only (allowlist still applies). `stand_in_name` is not run. |
+| `--tracked` | Every path in `git ls-tree -r HEAD` (skip gitlinks). For each UTF-8 file, load `git show HEAD:path` and run `item_path` on the full text. Run `fingerprint` on prose files only (allowlist still applies). `stand_in_name` is not run. |
 | `--path PATH` | Repeatable file paths under the **git top-level of the tree under test** (including a temp repo in tests). |
 | `--text LABEL` | Read all of stdin as one blob; `LABEL` names findings (e.g. `(stdin)`). |
 

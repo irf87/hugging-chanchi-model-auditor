@@ -59,6 +59,9 @@ _STAND_IN = re.compile(
 _FENCE = re.compile(r"^(?:`{3,}|~{3,})")
 _TOKEN = re.compile(r"(?:[\w.+@-]+/)+[\w.+@-]+")
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_ATX = re.compile(r"^[ ]{0,3}#{1,6}(?= |$)")
+# `git -c` belongs before the subcommand. `_git` already inserts `core.quotepath`.
+_DIFF_CONFIG = ("-c", "diff.mnemonicPrefix=false", "-c", "diff.noprefix=false")
 
 
 class _Item:
@@ -252,10 +255,12 @@ def _allowlist(top: Path) -> set[str]:
 
 
 def _scan_staged(top: Path, active: bool, shingles: set[str], items: list[_Item]) -> list[dict]:
-    raw = _git(top, "diff", "--cached", "--raw", "-z") or ""
-    added = _added_lines(_git(top, "diff", "--cached", "-U0", "--no-color") or "")
+    raw = _git(top, *_DIFF_CONFIG, "diff", "--cached", "--raw", "-z", "--no-ext-diff", "--no-color") or ""
+    entries = _parse_raw(raw)
+    patch = _git(top, *_DIFF_CONFIG, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff") or ""
+    added = _added_lines(patch, [entry["path"] for entry in entries])
     findings: list[dict] = []
-    for entry in _parse_raw(raw):
+    for entry in entries:
         if entry["status"].startswith("D") or entry["mode"] == "160000":
             continue
         path = entry["path"]
@@ -286,7 +291,7 @@ def _scan_staged(top: Path, active: bool, shingles: set[str], items: list[_Item]
 def _scan_tracked(top: Path, active: bool, shingles: set[str], items: list[_Item]) -> list[dict]:
     if not active:
         return []
-    listed = _git(top, "ls-files", "-z", "-s") or ""
+    listed = _git(top, "ls-tree", "-r", "-z", "HEAD") or ""
     findings: list[dict] = []
     for entry in listed.split("\0"):
         if "\t" not in entry:
@@ -492,7 +497,7 @@ def _words(text: str) -> list[tuple[str, int]]:
         if _FENCE.match(line.strip()):
             continue
         pieces: list[str] = []
-        for char in line.replace("#", ""):
+        for char in _ATX.sub("", line, count=1):
             pieces.append(char.lower() if char.isalpha() else " ")
         for word in "".join(pieces).split():
             if len(word) == 1:
@@ -504,7 +509,7 @@ def _words(text: str) -> list[tuple[str, int]]:
 def _tokens(text: str):
     for lineno, line in enumerate(text.splitlines(), 1):
         for match in _TOKEN.finditer(line):
-            token = _clean_token(match.group(0))
+            token = _clean_token(match.group(0).rstrip("."))
             if token is not None:
                 yield lineno, token
 
@@ -554,35 +559,55 @@ def _parse_raw(blob: str) -> list[dict]:
     return entries
 
 
-def _added_lines(diff: str) -> dict[str, set[int]]:
-    added: dict[str, set[int]] = {}
-    current: str | None = None
-    new_line = 0
+def _added_lines(diff: str, paths: list[str]) -> dict[str, set[int]]:
+    """Added new-file line numbers, keyed by `paths` from `git diff --raw -z`.
+
+    Sections and paths are paired in order. `+++` and `---` count as headers only
+    while no hunk lines remain; a hunk's `@@` new-line count decides that. Inside
+    a hunk, text that starts with `++ ` is an added line, not a new file header.
+    """
+    added = {path: set() for path in paths}
+    sections = _diff_sections(diff)
+    if len(sections) != len(paths):
+        return added
+    for path, section in zip(paths, sections):
+        added[path].update(_hunk_added(section))
+    return added
+
+
+def _diff_sections(diff: str) -> list[list[str]]:
+    sections: list[list[str]] = []
+    current: list[str] | None = None
     for line in diff.splitlines():
         if line.startswith("diff --git "):
-            current = None
+            current = [line]
+            sections.append(current)
             continue
-        if line.startswith("+++ "):
-            name = line[4:]
-            if name.startswith('"') and name.endswith('"'):
-                name = name[1:-1]
-            if name == "/dev/null":
-                current = None
+        if current is not None:
+            current.append(line)
+    return sections
+
+
+def _hunk_added(section: list[str]) -> set[int]:
+    found: set[int] = set()
+    remaining = 0
+    new_line = 0
+    for line in section:
+        if remaining > 0:
+            if line.startswith("\\"):
+                continue
+            if line.startswith("+"):
+                found.add(new_line)
+                new_line += 1
+                remaining -= 1
+            elif line.startswith("-"):
+                continue
             else:
-                current = name[2:] if name.startswith("b/") else name
-                added.setdefault(current, set())
-            continue
-        if current is None:
+                new_line += 1
+                remaining -= 1
             continue
         hunk = _HUNK.match(line)
         if hunk:
             new_line = int(hunk.group(1))
-            continue
-        if line.startswith("+"):
-            added[current].add(new_line)
-            new_line += 1
-        elif line.startswith("\\"):
-            continue
-        elif not line.startswith("-"):
-            new_line += 1
-    return added
+            remaining = int(hunk.group(2) or "1")
+    return found

@@ -473,3 +473,150 @@ def test_privacy_modes_are_mutually_exclusive(tmp_path, monkeypatch, capsys, ext
     _tree(tmp_path, monkeypatch)
     error = _fail(capsys, "privacy", "check", "--staged", *extra)
     assert error["code"] == "invalid_value"
+
+
+# --- staged diff mapping and tracked HEAD ---------------------------------------------
+
+
+def _reset(repo: Path) -> None:
+    _git(repo, "reset", "-q")
+
+
+def test_privacy_check_plus_plus_added_line_keeps_later_hits(tmp_path, conn, monkeypatch, capsys):
+    """A first added line of `++ note` must not drop later fingerprint and stand-in hits."""
+    _consumer(tmp_path, conn, "synthetic-consumer-one", PHRASE)
+    repo = _tree(tmp_path, monkeypatch)
+    _stage(repo, "docs/plain.md", f"{PHRASE}\n")
+    plain = _fail(capsys, "privacy", "check", "--staged")
+    assert plain["details"]["counts"]["fingerprint"] == 1
+    _reset(repo)
+    _stage(repo, "docs/plus.md", f"++ note\n{PHRASE} Project A\n")
+    error = _fail(capsys, "privacy", "check", "--staged")
+    assert error["details"]["counts"] == {"item_path": 0, "stand_in_name": 1, "fingerprint": 1}
+    found = _findings(error, "fingerprint")
+    assert found[0]["file"] == "docs/plus.md"
+    assert found[0]["line"] == 2
+    assert found[0]["match_sha256"] == _shingle_hash(PHRASE)
+    assert _findings(error, "stand_in_name")[0]["line"] == 2
+    _no_secret(json.dumps(error), PHRASE, "Project A", ITEM, str(tmp_path))
+
+
+def test_privacy_check_staged_special_paths_keep_hits(tmp_path, conn, monkeypatch, capsys):
+    """Space, quote and tab in a staged path still map added lines to that path."""
+    _consumer(tmp_path, conn, "synthetic-consumer-one", PHRASE)
+    repo = _tree(tmp_path, monkeypatch)
+    names = ("docs/my leak.md", 'docs/say"quote.md', "docs/tab\tname.md")
+    body = f"{PHRASE}\nProject B\n"
+    for name in names:
+        _stage(repo, name, body)
+    error = _fail(capsys, "privacy", "check", "--staged")
+    assert error["details"]["counts"] == {"item_path": 0, "stand_in_name": 3, "fingerprint": 3}
+    assert {item["file"] for item in _findings(error, "fingerprint")} == set(names)
+    assert {item["file"] for item in _findings(error, "stand_in_name")} == set(names)
+    _no_secret(json.dumps(error), PHRASE, "Project B", ITEM, str(tmp_path))
+
+
+def test_privacy_check_staged_ignores_mnemonic_prefix(tmp_path, conn, monkeypatch, capsys):
+    """`diff.mnemonicPrefix` must not hide added-line fingerprint and stand-in hits."""
+    _consumer(tmp_path, conn, "synthetic-consumer-one", PHRASE)
+    repo = _tree(tmp_path, monkeypatch)
+    _git(repo, "config", "diff.mnemonicPrefix", "true")
+    _stage(repo, "docs/a.md", f"The notes live at {ITEM} in the fixture.\n{PHRASE}\nProject A\n")
+    error = _fail(capsys, "privacy", "check", "--staged")
+    assert error["details"]["counts"] == {"item_path": 1, "stand_in_name": 1, "fingerprint": 1}
+    assert _findings(error, "item_path")[0]["file"] == "docs/a.md"
+    assert _findings(error, "fingerprint")[0]["match_sha256"] == _shingle_hash(PHRASE)
+    _no_secret(json.dumps(error), PHRASE, "Project A", ITEM, str(tmp_path))
+
+
+def test_privacy_check_staged_ignores_external_diff(tmp_path, conn, monkeypatch, capsys):
+    """`diff.external` must not replace the staged unified diff."""
+    _consumer(tmp_path, conn, "synthetic-consumer-one", PHRASE)
+    repo = _tree(tmp_path, monkeypatch)
+    script = tmp_path / "external-diff"
+    script.write_text("#!/bin/sh\nprintf 'external\\n'\n", encoding="utf-8")
+    script.chmod(0o755)
+    _git(repo, "config", "diff.external", str(script))
+    _stage(repo, "docs/a.md", f"{PHRASE}\nProject A\n")
+    error = _fail(capsys, "privacy", "check", "--staged")
+    assert error["details"]["counts"] == {"item_path": 0, "stand_in_name": 1, "fingerprint": 1}
+    assert _findings(error, "fingerprint")[0]["file"] == "docs/a.md"
+    _no_secret(json.dumps(error), PHRASE, "Project A", ITEM, str(tmp_path))
+
+
+def test_privacy_check_staged_noprefix_keeps_literal_b_path(tmp_path, conn, monkeypatch, capsys):
+    """`diff.noprefix` keeps an ordinary path and a path that itself starts with `b/`."""
+    _consumer(tmp_path, conn, "synthetic-consumer-one", PHRASE)
+    repo = _tree(tmp_path, monkeypatch)
+    _git(repo, "config", "diff.noprefix", "true")
+    _stage(repo, "docs/a.md", f"{PHRASE}\n")
+    ordinary = _fail(capsys, "privacy", "check", "--staged")
+    assert ordinary["details"]["counts"]["fingerprint"] == 1
+    assert _findings(ordinary, "fingerprint")[0]["file"] == "docs/a.md"
+    _reset(repo)
+    _stage(repo, "b/leak.md", f"{PHRASE}\nProject A\n")
+    error = _fail(capsys, "privacy", "check", "--staged")
+    assert error["details"]["counts"] == {"item_path": 0, "stand_in_name": 1, "fingerprint": 1}
+    assert _findings(error, "fingerprint")[0]["file"] == "b/leak.md"
+    _no_secret(json.dumps(error), PHRASE, "Project A", ITEM, str(tmp_path))
+
+
+def test_privacy_check_item_path_ignores_sentence_period(tmp_path, conn, monkeypatch, capsys):
+    """A stored directory or agent file at the end of a sentence is still an item path."""
+    agent = ".claude/agents/helper.md"
+    root = _init(tmp_path / "synthetic-consumer-one")
+    _put(root, f"{ITEM}/SKILL.md", _skill("secret-widget", BOILER))
+    _put(root, agent, "---\nname: helper\ndescription: Synthetic fixture.\n---\n\nhelper notes\n")
+    projects.register(conn, root)
+    inventory.scan(conn, project="synthetic-consumer-one")
+    stored = {row["path"] for row in conn.execute("SELECT path FROM project_items")}
+    assert ITEM in stored
+    assert agent in stored
+    repo = _tree(tmp_path, monkeypatch)
+    _stage(repo, "docs/dir.md", f"The notes live at {ITEM}.\n")
+    error = _fail(capsys, "privacy", "check", "--staged")
+    assert error["details"]["counts"]["item_path"] == 1
+    assert _findings(error, "item_path")[0]["file"] == "docs/dir.md"
+    _reset(repo)
+    _stage(repo, "docs/agent.md", f"See {agent}.\n")
+    error = _fail(capsys, "privacy", "check", "--staged")
+    assert error["details"]["counts"]["item_path"] == 1
+    assert _findings(error, "item_path")[0]["file"] == "docs/agent.md"
+    _reset(repo)
+    _stage(repo, "docs/bare.md", f"The notes live at {ITEM} today.\n")
+    error = _fail(capsys, "privacy", "check", "--staged")
+    assert error["details"]["counts"]["item_path"] == 1
+    _no_secret(json.dumps(error), ITEM, agent, str(tmp_path))
+
+
+def test_privacy_check_hash_joins_are_separate_words(tmp_path, conn, monkeypatch, capsys):
+    """A leading heading marker stays a fingerprint, and `#` between words does too."""
+    _consumer(tmp_path, conn, "synthetic-consumer-one", PHRASE)
+    repo = _tree(tmp_path, monkeypatch)
+    _stage(repo, "docs/heading.md", f"# {PHRASE}\n")
+    heading = _fail(capsys, "privacy", "check", "--staged")
+    assert heading["details"]["counts"]["fingerprint"] == 1
+    _reset(repo)
+    _stage(repo, "docs/hashed.md", "#".join(PHRASE.split()) + "\n")
+    error = _fail(capsys, "privacy", "check", "--staged")
+    assert error["details"]["counts"]["fingerprint"] == 1
+    found = _findings(error, "fingerprint")
+    assert found[0]["file"] == "docs/hashed.md"
+    assert found[0]["match_sha256"] == _shingle_hash(PHRASE)
+    _no_secret(json.dumps(error), PHRASE, ITEM, str(tmp_path))
+
+
+def test_privacy_check_tracked_reads_head_after_cached_removal(tmp_path, conn, monkeypatch, capsys):
+    """`--tracked` lists `HEAD`, including a blob removed from the index."""
+    _consumer(tmp_path, conn, "synthetic-consumer-one", PHRASE)
+    repo = _tree(tmp_path, monkeypatch)
+    _put(repo, "docs/quote.md", f"{PHRASE}\n")
+    _commit(repo, "quoted")
+    clean = _fail(capsys, "privacy", "check", "--tracked")
+    assert clean["details"]["counts"]["fingerprint"] == 1
+    _git(repo, "rm", "--cached", "-q", "--", "docs/quote.md")
+    error = _fail(capsys, "privacy", "check", "--tracked")
+    assert error["details"]["counts"]["fingerprint"] == 1
+    assert _findings(error, "fingerprint")[0]["file"] == "docs/quote.md"
+    assert _findings(error, "fingerprint")[0]["match_sha256"] == _shingle_hash(PHRASE)
+    _no_secret(json.dumps(error), PHRASE, ITEM, str(tmp_path))
