@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Blocks a commit that fails the private-work guard. The index environment stays intact.
+exec uv run chanchi privacy check --staged

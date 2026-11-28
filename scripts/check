@@ -2,6 +2,13 @@
 # The gate: every check that must hold before a merge. Run by git hooks and CI.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+# Privacy check while the hook's index environment still describes this repository.
+# A dirty index is the commit being made; a clean index is the tree a merge or push publishes.
+if git diff --cached --quiet; then
+  uv run chanchi privacy check --tracked
+else
+  uv run chanchi privacy check --staged
+fi
 # Git exports GIT_DIR, GIT_INDEX_FILE and friends to hooks. Tests that create their own
 # repositories would inherit them and write into this one, so clear them first.
 unset $(git rev-parse --local-env-vars)

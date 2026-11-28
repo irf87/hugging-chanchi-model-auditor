@@ -475,10 +475,10 @@ Covered by: tests/test_sync.py, tests/test_cli.py
     scratch_home="$(mktemp -d)"   # `items mirror` writes user folders: never run it against the real home
     mkdir -p "$scratch_home/.claude" "$scratch_home/.config/opencode" "$scratch_home/.gemini/antigravity-cli" "$scratch_home/.cursor"
     # `items scan` reads registered projects: two scratch git repositories, registered from inside each
-    proj_a="$(mktemp -d)/project-a" && mkdir -p "$proj_a" && git -C "$proj_a" init -q
-    proj_b="$(mktemp -d)/project-b" && mkdir -p "$proj_b" && git -C "$proj_b" init -q
-    mkdir -p "$proj_a/.agents/skills/workflow/tool-x" "$proj_b/agents/skills/tool-x" "$proj_b/.claude/agents"
-    printf -- '---\nname: tool-x\ndescription: Demo tool.\n---\n\n# tool-x\n' > "$proj_a/.agents/skills/workflow/tool-x/SKILL.md"
+    proj_a="$(mktemp -d)/alpha-repo" && mkdir -p "$proj_a" && git -C "$proj_a" init -q
+    proj_b="$(mktemp -d)/beta-repo" && mkdir -p "$proj_b" && git -C "$proj_b" init -q
+    mkdir -p "$proj_a/.agents/skills/group-x/tool-x" "$proj_b/agents/skills/tool-x" "$proj_b/.claude/agents"
+    printf -- '---\nname: tool-x\ndescription: Demo tool.\n---\n\n# tool-x\n' > "$proj_a/.agents/skills/group-x/tool-x/SKILL.md"
     printf -- '---\nname: tool-x\ndescription: >-\n  Demo tool,\n  folded.\n---\n\n# tool-x\n' > "$proj_b/agents/skills/tool-x/SKILL.md"
     printf -- '---\ndescription: Helps.\n---\n\nHelp.\n' > "$proj_b/.claude/agents/helper.md"
     (cd "$proj_a" && chanchi project register) && (cd "$proj_b" && chanchi project register)
@@ -508,16 +508,16 @@ Covered by: tests/test_sync.py, tests/test_cli.py
     chanchi items retire skill-chanchi-global-demo --reason "demo is over"
     chanchi items scan
     chanchi items scan                                  # second run: added, changed and removed are all 0
-    printf 'More.\n' >> "$proj_a/.agents/skills/workflow/tool-x/SKILL.md"
-    chanchi items scan --project project-a              # one changed row
+    printf 'More.\n' >> "$proj_a/.agents/skills/group-x/tool-x/SKILL.md"
+    chanchi items scan --project alpha-repo              # one changed row
     rm "$proj_b/.claude/agents/helper.md"
-    chanchi items scan --project project-b              # one removed row
+    chanchi items scan --project beta-repo              # one removed row
     for proj in "$proj_a" "$proj_b"; do mkdir -p "$proj/.agents/skills/other-tool"; printf -- '---\nname: other-tool\ndescription: Another demo tool.\n---\n\n# other-tool\n' > "$proj/.agents/skills/other-tool/SKILL.md"; done
     chanchi items scan                                  # one added row in each project
     chanchi items propose                               # two open candidates: other-tool (id 1) and tool-x (id 2)
     printf 'Late edit.\n' >> "$proj_a/.agents/skills/other-tool/SKILL.md"
     chanchi items propose                               # fails: missing_prerequisite, details.stale
-    chanchi items scan --project project-a
+    chanchi items scan --project alpha-repo
     chanchi items propose --owner-promote skill-chanchi-global-tool-x
     chanchi items propose --owner-promote skill-chanchi-global-nope   # fails: invalid_value, field owner_promote
     chanchi items proposals --status open
@@ -531,15 +531,15 @@ Covered by: tests/test_sync.py, tests/test_cli.py
     chanchi items propose                               # no proposals; closed lists both
     mkdir -p "$proj_a/.agents/skills/skill-chanchi-global-demo"
     printf -- '---\nname: skill-chanchi-global-demo\ndescription: Project copy.\n---\n' > "$proj_a/.agents/skills/skill-chanchi-global-demo/SKILL.md"
-    chanchi items scan --project project-a
+    chanchi items scan --project alpha-repo
     chanchi items check                                 # fails: project_item_collision
-    chanchi items inbox --project project-a
-    chanchi audit open --kind adoption --ref project-a:agent-chanchi-global-demo --project project-a --author claude:opus:unknown --commit abc1234
+    chanchi items inbox --project alpha-repo
+    chanchi audit open --kind adoption --ref alpha-repo:agent-chanchi-global-demo --project alpha-repo --author claude:opus:unknown --commit abc1234
     chanchi audit vote 3 --round 1 --seat 1 --verdict pass --blocking 0 --major 0 --minor 0 --report fixture   # seats 2 and 3 too
     chanchi audit close 3 --round 1
-    chanchi items decide agent-chanchi-global-demo --decision adopt --version 0.1.0 --reason "covered by global" --audit 3 --project project-a
-    chanchi items inbox --project project-a
-    chanchi items inbox --all --project project-a
+    chanchi items decide agent-chanchi-global-demo --decision adopt --version 0.1.0 --reason "covered by global" --audit 3 --project alpha-repo
+    chanchi items inbox --project alpha-repo
+    chanchi items inbox --all --project alpha-repo
 
 ### Evidence
 `items check` prints `problems` `[]` and one entry per item (`name`, `kind`, `version`, `status`, `hash`,
@@ -562,11 +562,11 @@ per path. After the hand edit, `mirror --check` fails with `stale_wrappers` and 
 `details.stale`; `mirror` lists only that path in `written` and `mirror --check` then passes with every path in
 `unchanged`. `mirror --remove` lists every entry in `removed` and the final `find` prints nothing.
 `items scan` prints `projects` (one `{project, root, items, added, changed, removed, skipped}` per registered
-project whose folder exists) and `missing` `[]`. The first run adds `tool-x` to `project-a` (`path`
-`.agents/skills/workflow/tool-x`) and `tool-x` and `helper` to `project-b` (`agents/skills/tool-x`,
+project whose folder exists) and `missing` `[]`. The first run adds `tool-x` to `alpha-repo` (`path`
+`.agents/skills/group-x/tool-x`) and `tool-x` and `helper` to `beta-repo` (`agents/skills/tool-x`,
 `.claude/agents/helper.md`); the second run prints `added`, `changed` and `removed` `0` everywhere. The append
-makes `--project project-a` print `changed` `1`, the `rm` makes `--project project-b` print `removed` `1`. Once
-`project-a` holds a skill named `skill-chanchi-global-demo`, `items check` fails with `invalid_value`, `field`
+makes `--project alpha-repo` print `changed` `1`, the `rm` makes `--project beta-repo` print `removed` `1`. Once
+`alpha-repo` holds a skill named `skill-chanchi-global-demo`, `items check` fails with `invalid_value`, `field`
 `items` and `details.problems` `[{item: skill-chanchi-global-demo, code: project_item_collision, ...}]`;
 `items mirror` refuses the same way and writes nothing.
 `items propose` prints `proposals` in the order of their names, then `closed`, `not_found`, `missing`,
@@ -576,7 +576,7 @@ makes `--project project-a` print `changed` `1`, the `rm` makes `--project proje
 `status` `open`, `eligible` `false`, with `rules` `["same_name"]`, the copies' `project`, `path`, `sha256`, `lines`
 and `aliases`, and each pair's `block_lines`, 1-based `a_start` and `b_start` and `share`. After the late edit the
 next `propose` stores nothing and fails with `missing_prerequisite`, hint `chanchi items scan` and `details.stale`
-`[{project: project-a, path: .agents/skills/other-tool, reason: changed}]`; the rescan prints `changed` `1`.
+`[{project: alpha-repo, path: .agents/skills/other-tool, reason: changed}]`; the rescan prints `changed` `1`.
 `--owner-promote skill-chanchi-global-tool-x` prints that proposal with `owner_promoted` `true` and `eligible`
 `true` although `uses` is 2 of 3 (a later run keeps both); a name that is not a candidate fails with
 `invalid_value`, `field` `owner_promote` and the candidate names in `valid_values`. `items proposals --status open`
@@ -587,10 +587,10 @@ fails with `field` `global_item`, then `--status rejected` closes proposal 2; re
 `invalid_transition`; `--status built` without `--global-item` fails with `field` `global_item`, and with
 `skill-chanchi-global-demo` (any status, same kind) closes proposal 1 as `built`. The last `items propose` prints
 `proposals` `[]` and both ids under `closed` with their `status` and `global_item`.
-`items inbox --project project-a` prints `project` `project-a`, `entries` with `agent-chanchi-global-demo` in
+`items inbox --project alpha-repo` prints `project` `alpha-repo`, `entries` with `agent-chanchi-global-demo` in
 state `new` (the retired `skill-chanchi-global-demo` has no prior decision and is omitted), and `problems` `[]`.
 After audit 3 is accepted and `items decide` records `adopt` with the item's hash (`state` `up_to_date`),
-`items inbox --project project-a` prints `entries` `[]`, while `items inbox --all --project project-a` prints
+`items inbox --project alpha-repo` prints `entries` `[]`, while `items inbox --all --project alpha-repo` prints
 `agent-chanchi-global-demo` with `state` `up_to_date` and its `decision` record.
 Covered by: tests/test_items_global.py, tests/test_audits.py, tests/test_agents_sync.py, tests/test_mirror.py, tests/test_inventory.py, tests/test_propose.py, tests/test_sync.py, tests/test_adoption.py
 
@@ -666,3 +666,43 @@ Covered by: tests/test_items_global.py, tests/test_audits.py, tests/test_agents_
   `<kind>-chanchi-<project-slug>-<name>`, `keep`/`deprecate` on published items require `--local`, optional on
   retired items and `adopt`, never blank), and audit link (`--audit` must be an accepted `adoption` audit of
   `<project>:<item>` for this project not yet used by another decision).
+
+## privacy
+
+### Sub-features
+`privacy check`
+
+### How to get to it
+    export CHANCHI_DB="$(mktemp -d)/chanchi.db"
+    export CHANCHI_SYNC="$(mktemp -d)/SYNC"
+    scratch="$(mktemp -d)" && git -C "$scratch" init -q
+    git -C "$scratch" config user.email test@example.com && git -C "$scratch" config user.name Test
+    cd "$scratch"
+
+### Driving it
+    chanchi privacy check --tracked --counts-only
+    printf 'weekday notes describe the public command and nothing else\n' > note.txt
+    git add note.txt
+    chanchi privacy check --staged --counts-only
+    chanchi privacy check --path note.txt --counts-only
+    printf 'weekday notes describe the public command and nothing else\n' | chanchi privacy check --text '(stdin)' --counts-only
+
+### Evidence
+With no consumer rows every mode prints `ok` `true`, per-rule `counts` at `0` and `scan_warnings`
+`[{code: corpus_empty, reason: no consumer items are available}]`. A hit exits 2 with `privacy_leak`.
+`error.details` then holds `findings` (`file`, `line`, `rule`, `detail`, `fix`, and `match_sha256` only
+when `rule` is `fingerprint`), `counts` and `scan_warnings`. `--counts-only` keeps `counts` and
+`scan_warnings` and omits findings and matched text. The message count equals the sum of `counts`.
+`--project` is not accepted. A `--path` under `SYNC` is `invalid_value` (`field` `path`) before the scan.
+Covered by: tests/test_privacy_check.py
+
+### Gotchas
+- Exactly one input mode. `--staged` is the default; `--tracked`, repeatable `--path` and `--text LABEL`
+  are the others. `--counts-only` can combine with any one of them.
+- The check never creates or writes `CHANCHI_DB` and never runs `items scan`. Operators refresh the corpus
+  with `chanchi items scan` outside the check. A missing database or no consumer rows skips path and
+  fingerprint rules with `corpus_empty`; stand-ins still run, except `--tracked` does not scan prose for them.
+- `--staged` reports a fingerprint or a stand-in only when it touches an added line. Added, renamed and
+  symlink paths, and symlink targets, are scanned too. Deletions, gitlinks and non-UTF-8 blobs are skipped.
+- The fingerprint allowlist is `skills/`, `agents/`, `README.md` and `FEATURE_MAP.md` at `HEAD`, never the index or the worktree. Fingerprints run on prose (`.md`, `.mdc`, `.mdx`, `.txt`) only; one-character tokens are dropped before shingling. `item_path` and `stand_in_name` still scan every file.
+- `match_sha256` is the first 16 hex characters of the SHA-256 of the normalized 8-word shingle.

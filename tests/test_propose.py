@@ -112,16 +112,16 @@ def stored(conn):
 
 @pytest.fixture
 def world(conn, tmp_path):
-    """Project A (canonical + stub tool-x), B (vendored tool-x), C (release-verify) on a scanned database."""
-    a = git_project(tmp_path, conn, "project-a")
+    """Alpha (canonical + stub tool-x), B (vendored tool-x), C (release-verify) on a scanned database."""
+    a = git_project(tmp_path, conn, "alpha-repo")
     put(a, ".agents/skills/tool-x/SKILL.md", vendored("tool-x", "a"))
     put(a, ".claude/skills/tool-x/SKILL.md", skill_text("tool-x", "Stub.", body=2))
     put(a, ".agents/skills/deploy-check/SKILL.md", doc(
         "deploy-check", "Verify release artifacts before deploy completes successfully.",
         tag="a", before=3, shared=0, after=25))
-    b = git_project(tmp_path, conn, "project-b")
+    b = git_project(tmp_path, conn, "beta-repo")
     put(b, "agents/skills/tool-x/SKILL.md", vendored("tool-x", "b", before=7))
-    c = git_project(tmp_path, conn, "project-c")
+    c = git_project(tmp_path, conn, "gamma-repo")
     put(c, ".claude/skills/release-verify/SKILL.md", doc(
         "release-verify", "Verify release artifacts before deploy completes safely.",
         tag="c", before=3, shared=0, after=10))
@@ -166,11 +166,11 @@ def test_same_name_in_two_projects_is_one_candidate_and_vendored_copies_count_on
     assert (p["kind"], p["status"], p["uses"], p["eligible"], p["owner_promoted"]) == ("skill", "open", 1, False, False)
     ev = p["evidence"]
     assert ev["rules"] == ["same_name"]
-    assert ev["clusters"] == [["project-a:.agents/skills/tool-x", "project-b:agents/skills/tool-x"]]
+    assert ev["clusters"] == [["alpha-repo:.agents/skills/tool-x", "beta-repo:agents/skills/tool-x"]]
     assert ev["lessons"] == []
     assert (ev["min_uses"], ev["vendored_share"]) == (3, 0.5)
     [pair] = ev["pairs"]
-    assert pair["a"] == "project-a:.agents/skills/tool-x" and pair["b"] == "project-b:agents/skills/tool-x"
+    assert pair["a"] == "alpha-repo:.agents/skills/tool-x" and pair["b"] == "beta-repo:agents/skills/tool-x"
     assert (pair["block_lines"], pair["a_start"], pair["b_start"]) == (40, 11, 13)
     assert pair["share"] == pytest.approx(40 / 55)
 
@@ -178,19 +178,19 @@ def test_same_name_in_two_projects_is_one_candidate_and_vendored_copies_count_on
 def test_the_stub_copy_is_an_alias_never_the_canonical_copy(conn, world):
     ev = by_name(propose(conn))["skill-chanchi-global-tool-x"]["evidence"]
     copies = {c["project"]: c for c in ev["copies"]}
-    assert sorted(copies) == ["project-a", "project-b"]
-    a = copies["project-a"]
+    assert sorted(copies) == ["alpha-repo", "beta-repo"]
+    a = copies["alpha-repo"]
     assert (a["kind"], a["name"], a["path"], a["lines"]) == ("skill", "tool-x", ".agents/skills/tool-x", 55)
     assert a["aliases"] == [".claude/skills/tool-x"]
     assert len(a["sha256"]) == 64
-    assert copies["project-b"]["aliases"] == []
+    assert copies["beta-repo"]["aliases"] == []
 
 
 def test_equal_line_counts_choose_the_shortest_path_then_the_alphabetical_one(conn, tmp_path):
-    a = git_project(tmp_path, conn, "project-a")
+    a = git_project(tmp_path, conn, "alpha-repo")
     for rel in (".claude/skills/zz/tool-x", ".agents/skills/tool-x", ".claude/skills/aa/tool-x"):
         put(a, f"{rel}/SKILL.md", skill_text("tool-x", "Same.", body=4))
-    b = git_project(tmp_path, conn, "project-b")
+    b = git_project(tmp_path, conn, "beta-repo")
     put(b, "agents/skills/tool-x/SKILL.md", skill_text("tool-x", "Same.", body=4))
     scan(conn)
     copies = by_name(propose(conn))["skill-chanchi-global-tool-x"]["evidence"]["copies"]
@@ -204,7 +204,7 @@ def test_copies_below_the_vendored_share_are_independent_uses(conn, world):
     scan(conn)
     p = by_name(propose(conn))["skill-chanchi-global-tool-x"]
     assert p["uses"] == 2 and p["eligible"] is False
-    assert p["evidence"]["clusters"] == [["project-a:.agents/skills/tool-x"], ["project-b:agents/skills/tool-x"]]
+    assert p["evidence"]["clusters"] == [["alpha-repo:.agents/skills/tool-x"], ["beta-repo:agents/skills/tool-x"]]
     [pair] = p["evidence"]["pairs"]
     assert pair["block_lines"] == 8 and pair["share"] < 0.5
 
@@ -269,8 +269,8 @@ def test_a_name_in_only_one_project_is_not_a_candidate(conn, world):
      "agent-chanchi-global-bar", "x-chanchi-global-y", "my-own"],
 )
 def test_chanchi_names_and_given_own_names_are_never_candidates(conn, tmp_path, name):
-    a = git_project(tmp_path, conn, "project-a")
-    b = git_project(tmp_path, conn, "project-b")
+    a = git_project(tmp_path, conn, "alpha-repo")
+    b = git_project(tmp_path, conn, "beta-repo")
     for repo in (a, b):
         put(repo, f".agents/skills/{name}/SKILL.md", skill_text(name))
     scan(conn)
@@ -279,8 +279,8 @@ def test_chanchi_names_and_given_own_names_are_never_candidates(conn, tmp_path, 
 
 
 def test_names_are_compared_by_slug(conn, tmp_path):
-    a = git_project(tmp_path, conn, "project-a")
-    b = git_project(tmp_path, conn, "project-b")
+    a = git_project(tmp_path, conn, "alpha-repo")
+    b = git_project(tmp_path, conn, "beta-repo")
     put(a, ".agents/skills/x/SKILL.md", skill_text("tool_x"))
     put(b, ".agents/skills/y/SKILL.md", skill_text("Tool-X"))
     scan(conn)
@@ -290,22 +290,22 @@ def test_names_are_compared_by_slug(conn, tmp_path):
 
 
 def test_a_name_with_an_empty_slug_is_listed_and_never_a_candidate(conn, tmp_path):
-    a = git_project(tmp_path, conn, "project-a")
-    b = git_project(tmp_path, conn, "project-b")
+    a = git_project(tmp_path, conn, "alpha-repo")
+    b = git_project(tmp_path, conn, "beta-repo")
     put(a, ".agents/skills/x/SKILL.md", skill_text("___"))
     put(b, ".agents/skills/y/SKILL.md", skill_text("___"))
     scan(conn)
     result = propose(conn)
     assert result["proposals"] == []
     assert result["skipped_names"] == [
-        {"project": "project-a", "kind": "skill", "name": "___"},
-        {"project": "project-b", "kind": "skill", "name": "___"},
+        {"project": "alpha-repo", "kind": "skill", "name": "___"},
+        {"project": "beta-repo", "kind": "skill", "name": "___"},
     ]
 
 
 def test_the_same_name_with_different_kinds_is_not_a_candidate(conn, tmp_path):
-    a = git_project(tmp_path, conn, "project-a")
-    b = git_project(tmp_path, conn, "project-b")
+    a = git_project(tmp_path, conn, "alpha-repo")
+    b = git_project(tmp_path, conn, "beta-repo")
     put(a, ".agents/skills/helper/SKILL.md", skill_text("helper"))
     put(b, ".claude/agents/helper.md", "---\nname: helper\ndescription: Helps.\n---\nHelp.\n")
     scan(conn)
@@ -313,8 +313,8 @@ def test_the_same_name_with_different_kinds_is_not_a_candidate(conn, tmp_path):
 
 
 def test_agents_with_the_same_name_make_an_agent_candidate(conn, tmp_path):
-    a = git_project(tmp_path, conn, "project-a")
-    b = git_project(tmp_path, conn, "project-b")
+    a = git_project(tmp_path, conn, "alpha-repo")
+    b = git_project(tmp_path, conn, "beta-repo")
     put(a, ".claude/agents/helper.md", "---\nname: helper\ndescription: Helps.\n---\nHelp.\n")
     put(b, "agents/helper/AGENT.md", "---\nname: helper\ndescription: Helps.\n---\nHelp more.\n")
     scan(conn)
@@ -324,8 +324,8 @@ def test_agents_with_the_same_name_make_an_agent_candidate(conn, tmp_path):
 
 
 def test_hook_and_rule_inventory_rows_are_never_copies(conn, tmp_path):
-    a = git_project(tmp_path, conn, "project-a")
-    b = git_project(tmp_path, conn, "project-b")
+    a = git_project(tmp_path, conn, "alpha-repo")
+    b = git_project(tmp_path, conn, "beta-repo")
     scan(conn)
     for repo in (a, b):
         conn.execute(
@@ -386,7 +386,7 @@ def test_description_overlap_skips_copies_already_in_a_same_name_candidate(conn,
     result = by_name(propose(conn))
     p = result["skill-chanchi-global-deploy-check"]
     assert p["evidence"]["rules"] == ["same_name"]
-    assert sorted(c["project"] for c in p["evidence"]["copies"]) == ["project-a", "project-b"]
+    assert sorted(c["project"] for c in p["evidence"]["copies"]) == ["alpha-repo", "beta-repo"]
 
 
 def test_description_overlap_groups_are_transitive(conn, world):
@@ -401,48 +401,48 @@ def test_description_overlap_groups_are_transitive(conn, world):
 
 
 def test_two_agnostic_approved_lessons_from_two_projects_make_a_candidate(conn, world):
-    one = lesson(conn, "project-a", "skill tool-y (new)")
-    two = lesson(conn, "project-b", "skill tool-y (new)")
+    one = lesson(conn, "alpha-repo", "skill tool-y (new)")
+    two = lesson(conn, "beta-repo", "skill tool-y (new)")
     p = by_name(propose(conn))["skill-chanchi-global-tool-y"]
     assert (p["kind"], p["uses"], p["eligible"]) == ("skill", 2, False)
     assert p["evidence"]["rules"] == ["lessons"]
     assert p["evidence"]["copies"] == [] and p["evidence"]["clusters"] == []
     assert p["evidence"]["lessons"] == [
-        {"id": one, "project": "project-a", "status": "approved"},
-        {"id": two, "project": "project-b", "status": "approved"},
+        {"id": one, "project": "alpha-repo", "status": "approved"},
+        {"id": two, "project": "beta-repo", "status": "approved"},
     ]
 
 
 def test_pending_lessons_create_the_candidate_but_add_no_use(conn, world):
-    lesson(conn, "project-a", "skill tool-y", status="pending")
-    lesson(conn, "project-b", "Skill TOOL-Y (new)", status="approved")
+    lesson(conn, "alpha-repo", "skill tool-y", status="pending")
+    lesson(conn, "beta-repo", "Skill TOOL-Y (new)", status="approved")
     p = by_name(propose(conn))["skill-chanchi-global-tool-y"]
     assert p["uses"] == 1
     assert [x["status"] for x in p["evidence"]["lessons"]] == ["pending", "approved"]
-    lesson(conn, "project-c", "skill tool-y", status="pending")
+    lesson(conn, "gamma-repo", "skill tool-y", status="pending")
     assert by_name(propose(conn))["skill-chanchi-global-tool-y"]["uses"] == 1
 
 
 def test_only_pending_lessons_make_a_candidate_with_no_uses(conn, world):
-    lesson(conn, "project-a", "skill tool-y", status="pending")
-    lesson(conn, "project-b", "skill tool-y", status="pending")
+    lesson(conn, "alpha-repo", "skill tool-y", status="pending")
+    lesson(conn, "beta-repo", "skill tool-y", status="pending")
     assert by_name(propose(conn))["skill-chanchi-global-tool-y"]["uses"] == 0
 
 
 @pytest.mark.parametrize(
     "second",
     [
-        {"slug": "project-a"},  # one project only
-        {"slug": "project-b", "generality": "project"},
-        {"slug": "project-b", "target_kind": "hook"},
-        {"slug": "project-b", "status": "rejected"},
-        {"slug": "project-b", "status": "postponed"},
-        {"slug": "project-b", "target": "skill tool y"},  # not a single name
-        {"slug": "project-b", "target": "hook tool-y"},
+        {"slug": "alpha-repo"},  # one project only
+        {"slug": "beta-repo", "generality": "project"},
+        {"slug": "beta-repo", "target_kind": "hook"},
+        {"slug": "beta-repo", "status": "rejected"},
+        {"slug": "beta-repo", "status": "postponed"},
+        {"slug": "beta-repo", "target": "skill tool y"},  # not a single name
+        {"slug": "beta-repo", "target": "hook tool-y"},
     ],
 )
 def test_lessons_that_do_not_qualify_make_no_candidate(conn, world, second):
-    lesson(conn, "project-a", "skill tool-y")
+    lesson(conn, "alpha-repo", "skill tool-y")
     slug = second.pop("slug")
     target = second.pop("target", "skill tool-y")
     lesson(conn, slug, target, **second)
@@ -453,8 +453,8 @@ def test_lessons_that_do_not_qualify_make_no_candidate(conn, world, second):
                                     "skill my-own", "role skill-chanchi-x"])
 def test_lessons_naming_chanchi_or_own_items_make_no_candidate(conn, world, target):
     kind = "role" if target.startswith(("role", "agent")) else "skill"
-    lesson(conn, "project-a", target, target_kind=kind)
-    lesson(conn, "project-b", target, target_kind=kind)
+    lesson(conn, "alpha-repo", target, target_kind=kind)
+    lesson(conn, "beta-repo", target, target_kind=kind)
     proposals = propose(conn, own=["my-own"])["proposals"]
     assert sorted(p["name"] for p in proposals) == [
         "skill-chanchi-global-deploy-check", "skill-chanchi-global-tool-x"]
@@ -462,8 +462,8 @@ def test_lessons_naming_chanchi_or_own_items_make_no_candidate(conn, world, targ
 
 
 def test_lessons_naming_the_same_skill_join_the_same_name_candidate(conn, world):
-    lesson(conn, "project-a", "skill tool-x")
-    lesson(conn, "project-b", "skill tool-x (new)")
+    lesson(conn, "alpha-repo", "skill tool-x")
+    lesson(conn, "beta-repo", "skill tool-x (new)")
     p = by_name(propose(conn))["skill-chanchi-global-tool-x"]
     assert p["evidence"]["rules"] == ["same_name", "lessons"]
     assert p["uses"] == 3 and p["eligible"] is True  # one vendored cluster + two approved lessons
@@ -471,8 +471,8 @@ def test_lessons_naming_the_same_skill_join_the_same_name_candidate(conn, world)
 
 
 def test_lessons_naming_a_role_form_their_own_agent_candidate(conn, world):
-    lesson(conn, "project-a", "role tool-x", target_kind="role")
-    lesson(conn, "project-b", "agent tool-x", target_kind="role")
+    lesson(conn, "alpha-repo", "role tool-x", target_kind="role")
+    lesson(conn, "beta-repo", "agent tool-x", target_kind="role")
     result = by_name(propose(conn))
     assert result["skill-chanchi-global-tool-x"]["evidence"]["rules"] == ["same_name"]
     p = result["agent-chanchi-global-tool-x"]
@@ -480,10 +480,10 @@ def test_lessons_naming_a_role_form_their_own_agent_candidate(conn, world):
 
 
 def test_lessons_join_a_description_overlap_candidate_only_by_its_name(conn, world):
-    lesson(conn, "project-a", "skill deploy-check")
-    lesson(conn, "project-b", "skill deploy-check")
-    lesson(conn, "project-a", "skill release-verify")
-    lesson(conn, "project-c", "skill release-verify")
+    lesson(conn, "alpha-repo", "skill deploy-check")
+    lesson(conn, "beta-repo", "skill deploy-check")
+    lesson(conn, "alpha-repo", "skill release-verify")
+    lesson(conn, "gamma-repo", "skill release-verify")
     result = by_name(propose(conn))
     assert result["skill-chanchi-global-deploy-check"]["evidence"]["rules"] == ["description_overlap", "lessons"]
     # the shorter copy's own name is not the candidate's name: its lessons are a candidate of their own
@@ -491,8 +491,8 @@ def test_lessons_join_a_description_overlap_candidate_only_by_its_name(conn, wor
 
 
 def test_a_lesson_without_an_origin_project_does_not_count(conn, world):
-    lesson(conn, "project-a", "skill tool-y")
-    other = lesson(conn, "project-b", "skill tool-y")
+    lesson(conn, "alpha-repo", "skill tool-y")
+    other = lesson(conn, "beta-repo", "skill tool-y")
     conn.execute("UPDATE lessons SET origin_project_id = NULL WHERE id = ?", (other,))
     assert "skill-chanchi-global-tool-y" not in by_name(propose(conn))
 
@@ -572,7 +572,7 @@ def test_an_open_row_this_run_did_not_produce_is_listed_and_left_unchanged(conn,
 
 
 def test_propose_with_no_candidates_stores_nothing(conn, tmp_path):
-    git_project(tmp_path, conn, "project-a")
+    git_project(tmp_path, conn, "alpha-repo")
     result = propose(conn)
     assert result == {"proposals": [], "closed": [], "not_found": [], "missing": [], "skipped_names": [],
                       "min_uses": 3, "vendored_share": 0.5}
@@ -580,7 +580,7 @@ def test_propose_with_no_candidates_stores_nothing(conn, tmp_path):
 
 
 def test_unregistered_projects_are_not_read(conn, world):
-    conn.execute("UPDATE projects SET registered_at = NULL WHERE slug = 'project-b'")
+    conn.execute("UPDATE projects SET registered_at = NULL WHERE slug = 'beta-repo'")
     assert "skill-chanchi-global-tool-x" not in by_name(propose(conn))
 
 
@@ -685,7 +685,7 @@ def test_an_edit_after_the_scan_makes_propose_fail_and_store_nothing(conn, world
     assert exc.value.code == "missing_prerequisite"
     assert exc.value.hint == "chanchi items scan"
     assert exc.value.details["stale"] == [
-        {"project": "project-a", "path": ".agents/skills/tool-x", "reason": "changed"}]
+        {"project": "alpha-repo", "path": ".agents/skills/tool-x", "reason": "changed"}]
     assert stored(conn) == []
 
 
@@ -700,7 +700,7 @@ def test_a_vanished_copy_is_stale_with_reason_missing(conn, world):
     with pytest.raises(ChanchiError) as exc:
         propose(conn)
     assert exc.value.details["stale"] == [
-        {"project": "project-a", "path": ".agents/skills/tool-x", "reason": "missing"}]
+        {"project": "alpha-repo", "path": ".agents/skills/tool-x", "reason": "missing"}]
 
 
 def test_a_copy_replaced_by_a_link_is_stale_with_reason_symlink(conn, world):
@@ -711,7 +711,7 @@ def test_a_copy_replaced_by_a_link_is_stale_with_reason_symlink(conn, world):
     with pytest.raises(ChanchiError) as exc:
         propose(conn)
     assert exc.value.details["stale"] == [
-        {"project": "project-a", "path": ".agents/skills/tool-x", "reason": "symlink"}]
+        {"project": "alpha-repo", "path": ".agents/skills/tool-x", "reason": "symlink"}]
 
 
 def test_a_copy_behind_a_linked_ancestor_is_stale_with_reason_symlink(conn, world):
@@ -722,7 +722,7 @@ def test_a_copy_behind_a_linked_ancestor_is_stale_with_reason_symlink(conn, worl
     with pytest.raises(ChanchiError) as exc:
         propose(conn)
     assert exc.value.details["stale"] == [
-        {"project": "project-b", "path": "agents/skills/tool-x", "reason": "symlink"}]
+        {"project": "beta-repo", "path": "agents/skills/tool-x", "reason": "symlink"}]
 
 
 def test_a_main_file_that_stops_being_utf8_is_stale(conn, world):
@@ -730,7 +730,7 @@ def test_a_main_file_that_stops_being_utf8_is_stale(conn, world):
     with pytest.raises(ChanchiError) as exc:
         propose(conn)
     assert exc.value.details["stale"] == [
-        {"project": "project-a", "path": ".agents/skills/tool-x", "reason": "unreadable"}]
+        {"project": "alpha-repo", "path": ".agents/skills/tool-x", "reason": "unreadable"}]
 
 
 def test_every_stale_copy_is_listed(conn, world):
@@ -739,7 +739,7 @@ def test_every_stale_copy_is_listed(conn, world):
     with pytest.raises(ChanchiError) as exc:
         propose(conn)
     assert [(s["project"], s["reason"]) for s in exc.value.details["stale"]] == [
-        ("project-a", "changed"), ("project-b", "changed")]
+        ("alpha-repo", "changed"), ("beta-repo", "changed")]
 
 
 def test_an_alias_that_changed_is_not_stale_because_it_is_not_counted(conn, world):
@@ -757,14 +757,14 @@ def test_a_copy_outside_every_candidate_is_not_checked(conn, world):
 def test_a_missing_root_leaves_its_copies_out_and_stores_the_rest(conn, world):
     shutil.rmtree(world["b"])
     result = propose(conn)
-    assert result["missing"] == ["project-b"]
+    assert result["missing"] == ["beta-repo"]
     assert sorted(by_name(result)) == ["skill-chanchi-global-deploy-check"]
     assert [r["name"] for r in stored(conn)] == ["skill-chanchi-global-deploy-check"]
 
 
 def test_a_single_file_agent_is_fingerprinted_from_its_file(conn, tmp_path):
-    a = git_project(tmp_path, conn, "project-a")
-    b = git_project(tmp_path, conn, "project-b")
+    a = git_project(tmp_path, conn, "alpha-repo")
+    b = git_project(tmp_path, conn, "beta-repo")
     put(a, ".claude/agents/helper.md", "---\nname: helper\ndescription: Helps.\n---\nHelp.\n")
     put(b, ".opencode/agents/helper.md", "---\nname: helper\ndescription: Helps.\n---\nHelp.\n")
     scan(conn)
@@ -772,7 +772,7 @@ def test_a_single_file_agent_is_fingerprinted_from_its_file(conn, tmp_path):
     (a / ".claude/agents/helper.md").write_text("---\nname: helper\n---\nchanged\n")
     with pytest.raises(ChanchiError) as exc:
         propose(conn)
-    assert exc.value.details["stale"] == [{"project": "project-a", "path": ".claude/agents/helper.md", "reason": "changed"}]
+    assert exc.value.details["stale"] == [{"project": "alpha-repo", "path": ".claude/agents/helper.md", "reason": "changed"}]
 
 
 # --- printed shape and proposals -----------------------------------------------------
@@ -826,10 +826,10 @@ def test_proposals_with_an_id_resolve_absolute_paths_at_print_time(conn, world):
     pid = open_id(conn)
     [one] = inventory.proposals(conn, config=CONFIG, proposal_id=pid)
     copies = {c["project"]: c for c in one["evidence"]["copies"]}
-    assert copies["project-a"]["abs_path"] == str(world["a"] / ".agents/skills/tool-x")
-    assert copies["project-a"]["alias_abs_paths"] == [str(world["a"] / ".claude/skills/tool-x")]
-    assert copies["project-b"]["abs_path"] == str(world["b"] / "agents/skills/tool-x")
-    assert copies["project-b"]["alias_abs_paths"] == []
+    assert copies["alpha-repo"]["abs_path"] == str(world["a"] / ".agents/skills/tool-x")
+    assert copies["alpha-repo"]["alias_abs_paths"] == [str(world["a"] / ".claude/skills/tool-x")]
+    assert copies["beta-repo"]["abs_path"] == str(world["b"] / "agents/skills/tool-x")
+    assert copies["beta-repo"]["alias_abs_paths"] == []
     [plain] = [p for p in inventory.proposals(conn, config=CONFIG) if p["id"] == pid]
     assert "abs_path" not in plain["evidence"]["copies"][0]
 
@@ -839,8 +839,8 @@ def test_abs_path_is_null_when_the_root_is_missing(conn, world):
     shutil.rmtree(world["b"])
     [one] = inventory.proposals(conn, config=CONFIG, proposal_id=pid)
     copies = {c["project"]: c for c in one["evidence"]["copies"]}
-    assert copies["project-b"]["abs_path"] is None and copies["project-b"]["alias_abs_paths"] == []
-    assert copies["project-a"]["abs_path"] is not None
+    assert copies["beta-repo"]["abs_path"] is None and copies["beta-repo"]["alias_abs_paths"] == []
+    assert copies["alpha-repo"]["abs_path"] is not None
 
 
 def test_abs_path_is_null_for_every_alias_when_the_root_is_missing(conn, world):
@@ -848,8 +848,8 @@ def test_abs_path_is_null_for_every_alias_when_the_root_is_missing(conn, world):
     shutil.rmtree(world["a"])
     [one] = inventory.proposals(conn, config=CONFIG, proposal_id=pid)
     copies = {c["project"]: c for c in one["evidence"]["copies"]}
-    assert copies["project-a"]["abs_path"] is None
-    assert copies["project-a"]["alias_abs_paths"] == [None]
+    assert copies["alpha-repo"]["abs_path"] is None
+    assert copies["alpha-repo"]["alias_abs_paths"] == [None]
 
 
 # --- read-only on projects -----------------------------------------------------------
@@ -947,13 +947,13 @@ def test_cli_propose_reports_stale_copies(conn, world, capsys, monkeypatch):
     put(world["a"], ".agents/skills/tool-x/notes.md", "late\n")
     error = run(capsys, "items", "propose", expect=2)["error"]
     assert error["code"] == "missing_prerequisite" and error["hint"] == "chanchi items scan"
-    assert error["details"]["stale"][0]["project"] == "project-a"
+    assert error["details"]["stale"][0]["project"] == "alpha-repo"
 
 
 def test_cli_propose_excludes_chanchi_s_own_items(conn, tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("CHANCHI_SYNC", str(tmp_path / "no-sync"))
-    a = git_project(tmp_path, conn, "project-a")
-    b = git_project(tmp_path, conn, "project-b")
+    a = git_project(tmp_path, conn, "alpha-repo")
+    b = git_project(tmp_path, conn, "beta-repo")
     for repo in (a, b):
         put(repo, ".agents/skills/skill-chanchi-verify/SKILL.md", skill_text("skill-chanchi-verify"))
         put(repo, ".agents/skills/plain/SKILL.md", skill_text("plain"))

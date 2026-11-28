@@ -37,21 +37,27 @@ class Scope:
     slug: str | None
 
 
-def _git(cwd: Path | str, *args: str) -> str | None:
-    """Run one git command; return its stripped stdout, or None when git is missing or fails."""
+def git_bytes(cwd: Path | str, *args: str) -> bytes | None:
+    """Run one git command and return stdout bytes, or None when git is missing or it fails.
+
+    Stdout is not decoded or stripped, so callers can keep NUL-separated records and
+    reject non-UTF-8 blobs themselves.
+    """
     try:
-        result = subprocess.run(
-            ["git", *args],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=False)
     except (FileNotFoundError, NotADirectoryError, PermissionError):
         return None
     if result.returncode != 0:
         return None
-    return result.stdout.strip()
+    return result.stdout
+
+
+def _git(cwd: Path | str, *args: str) -> str | None:
+    """Run one git command; return its stripped stdout, or None when git is missing or fails."""
+    blob = git_bytes(cwd, *args)
+    if blob is None:
+        return None
+    return blob.decode("utf-8", "replace").strip()
 
 
 def _not_detected() -> ChanchiError:

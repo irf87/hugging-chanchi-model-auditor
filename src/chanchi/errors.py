@@ -28,6 +28,7 @@ ERROR_CODES = frozenset(
         "invalid_transition",
         "lesson_not_found",
         "stale_wrappers",
+        "privacy_leak",
         "internal",
     }
 )

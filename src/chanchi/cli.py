@@ -21,6 +21,7 @@ from chanchi import (
     inventory,
     items,
     lessons,
+    privacy,
     projects,
     record,
     scoring,
@@ -627,6 +628,63 @@ def cmd_items_decide(args):
 # --- parser ----------------------------------------------------------------
 
 
+def _refuse_sync_paths(paths: list[str] | None) -> None:
+    """`--path` must not point at SYNC. The check module never imports sync."""
+    if not paths:
+        return
+    root = sync.sync_dir()
+    if root is None:
+        return
+    root_resolved = root.resolve()
+    for raw in paths:
+        candidate = Path(raw).expanduser()
+        try:
+            candidate.resolve().relative_to(root_resolved)
+        except ValueError:
+            continue
+        raise ChanchiError(
+            "invalid_value",
+            "refusing a path under SYNC",
+            field="path",
+            hint="keep that content in SYNC; do not pass it to privacy check",
+        )
+
+
+def cmd_privacy_check(args):
+    _refuse_sync_paths(args.path)
+    if args.tracked:
+        mode = "tracked"
+    elif args.path:
+        mode = "path"
+    elif args.text is not None:
+        mode = "text"
+    else:
+        mode = "staged"
+    result = privacy.check(
+        Path.cwd(),
+        mode=mode,
+        paths=args.path,
+        text=None if args.text is None else sys.stdin.read(),
+        label=args.text,
+    )
+    counts = result["counts"]
+    warnings = result["scan_warnings"]
+    total = sum(counts.values())
+    if total:
+        details: dict = {"counts": counts, "scan_warnings": warnings}
+        if not args.counts_only:
+            details = {"findings": result["findings"], **details}
+        raise ChanchiError(
+            "privacy_leak",
+            f"{total} privacy leak" if total == 1 else f"{total} privacy leaks",
+            hint="move the content to SYNC/",
+            details=details,
+        )
+    if args.counts_only or warnings:
+        return {"counts": counts, "scan_warnings": warnings}
+    return {}
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     common.add_argument("--format", choices=FORMATS, default="json", help="output format (default: json)")
@@ -958,6 +1016,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--local", default=None, help="wrapper or project item name")
     p.add_argument("--reason", required=True, help="why this decision was chosen")
     p.add_argument("--audit", required=True, type=_int("audit"), help="the id of the accepted `adoption` audit")
+
+    g = group("privacy", "private-work guard for paths, stand-ins and fingerprints")
+    p = leaf(g, "check", cmd_privacy_check, "scan staged, tracked, path or stdin text", project=False)
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--staged", action="store_true", help="scan the index (the default)")
+    mode.add_argument("--tracked", action="store_true", help="scan every file at HEAD")
+    mode.add_argument("--path", action="append", default=None, metavar="PATH", help="scan this file (repeatable)")
+    mode.add_argument("--text", metavar="LABEL", help="scan all of stdin; LABEL names the findings")
+    p.add_argument(
+        "--counts-only", action="store_true",
+        help="per-rule counts and scan warnings only; no findings and no matched text",
+    )
     return parser
 
 

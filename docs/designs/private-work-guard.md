@@ -1,7 +1,7 @@
 # Private-Work Guard — Design
 
-- **Status:** Draft (revised after audit 21 escalation, owner Revision 4, 2026-11-27)
-- **Revision:** 4
+- **Status:** Draft (revised after the real-data gate, owner Revision 5, 2026-11-27)
+- **Revision:** 5
 - **Brief:** [private-work-guard.brief.md](private-work-guard.brief.md)
 
 ## Context and threat model
@@ -71,7 +71,7 @@ JSON output only (default `--format json` from the shared parser). Exactly **one
 | Mode | Behaviour |
 |---|---|
 | `--staged` | Default when no other mode is set. Scan the index: staged post-image text plus `git diff --cached --name-status` paths and staged symlink targets. |
-| `--tracked` | Every path in `git ls-files` at `HEAD`. For each UTF-8 file, load `git show HEAD:path` and run `item_path` and `fingerprint` on the full text (allowlist still applies). `stand_in_name` is not run. |
+| `--tracked` | Every path in `git ls-files` at `HEAD`. For each UTF-8 file, load `git show HEAD:path` and run `item_path` on the full text. Run `fingerprint` on prose files only (allowlist still applies). `stand_in_name` is not run. |
 | `--path PATH` | Repeatable file paths under the **git top-level of the tree under test** (including a temp repo in tests). |
 | `--text LABEL` | Read all of stdin as one blob; `LABEL` names findings (e.g. `(stdin)`). |
 
@@ -124,19 +124,27 @@ its tests, and this design (patterns listed above). During implementation **rena
 item directory, equals `stored_dir/SKILL.md` or `stored_dir/AGENT.md` for directory items, or starts with
 `stored_path/`. Apply the one-segment guard from `DEFAULT_ROOTS` plus that project's `project_item_dirs` rows.
 
-**Text scope for `fingerprint` and `item_path`.** Skip `D` deletions, gitlink mode `160000`, and non-UTF-8 blobs. In
+**Text scope for `fingerprint` and `item_path`.** Skip `D` deletions, gitlink mode `160000`, and non-UTF-8 blobs.
+`item_path` runs on every remaining file. `fingerprint` runs only on prose files (see Fingerprints). In
 `--staged` mode: load `git show :path`, normalize, shingle, map spans to lines, and report `fingerprint` only when a
 span intersects an added line (`git diff --cached -U0`); `line` is the first intersecting added line. In `--tracked` and
-`--path` modes: load full file text (`HEAD` blob or path bytes), run both rules on the whole text, and report every hit;
-`line` is the first line of the span. Pure renames of text already committed are covered by `--tracked`.
+`--path` modes: load full file text (`HEAD` blob or path bytes), run `item_path` on the whole text and `fingerprint`
+on prose, and report every hit; `line` is the first line of the span. Pure renames of text already committed are
+covered by `--tracked`.
 
 ### Fingerprints (rule `fingerprint`)
+
+**Scope.** Both the consumer corpus and candidate repository files are limited to prose by extension: `.md`, `.mdc`,
+`.mdx`, `.txt` (case-insensitive). Code, scripts, and extensionless files are not fingerprinted. `item_path` and
+`stand_in_name` still scan every UTF-8 file. `--text` is operator-supplied text, not a repository file, and is
+fingerprinted.
 
 **One normalization function** for corpus bytes, candidate text, and allowlist blobs:
 
 1. Drop YAML frontmatter blocks and Markdown fence marker lines (keep fenced body and inline code).
 2. Strip ATX heading marker characters (`#`), lowercase, collapse whitespace, map non-letter characters to spaces
    (Unicode letters kept).
+3. Drop tokens of one character before shingling.
 
 **Shingles:** contiguous sequences of `N` whitespace-separated words after normalization. **Threshold:** one matching
 shingle reports a finding.
@@ -145,15 +153,16 @@ shingle reports a finding.
 owner choice after audit 21.
 
 **Allowlist (from `HEAD`, never the working tree).** Build shingles of length `N` from every UTF-8 text file under
-`skills/` and `agents/` at **`HEAD`** (`git ls-tree -r HEAD -- skills agents` + `git show HEAD:<path>`). Consumer
+`skills/` and `agents/` at **`HEAD`**, plus `README.md` and `FEATURE_MAP.md` at **`HEAD`**
+(`git ls-tree -r HEAD -- skills agents README.md FEATURE_MAP.md` + `git show HEAD:<path>`). Consumer
 shingles present in the allowlist are dropped from the index.
 
-**Index build at check time (no new table).** For each consumer `project_items` row, read UTF-8 text files from that
+**Index build at check time (no new table).** For each consumer `project_items` row, read UTF-8 prose files from that
 project's registered root **at check time**, in memory, without following symlinks. **Directory items:** every UTF-8
-text file under the stored directory (including `references/`). **Single-file agents:** the file itself. If the root
-path is missing, emit `project_missing` in `scan_warnings` and skip that project's shingles. Collect shingles minus
-allowlist into a set. `project_items` stores paths and content hashes only (`migrations/006_items.sql`); shingles are
-not persisted.
+prose file under the stored directory (including `references/`). **Single-file agents:** the file itself when it is
+prose. If the root path is missing, emit `project_missing` in `scan_warnings` and skip that project's shingles.
+Collect shingles minus allowlist into a set. `project_items` stores paths and content hashes only
+(`migrations/006_items.sql`); shingles are not persisted.
 
 **Findings.** Never echo matched private text. Each finding carries `file`, `line`, `rule`, `fix`, `detail`, and
 `match_sha256` **only when** `rule` is `fingerprint` (short hex of the normalized shingle). Fixed `detail` strings per
@@ -202,6 +211,16 @@ Other Projects (also stated in `agents/agent-chanchi-orchestrator/AGENT.md` and 
 matched text). Any hit blocks merge until resolved. False positives on real consumer overlap are expected at `N = 8`;
 this probe is the acceptance gate for committed tree text, not a substitute for the synthetic detection tests. A hit is
 resolved before merge by rewording the committed text or by an allowlist change.
+
+### Real-data gate (Revision 5)
+
+The probe above, run on the tree before this revision, reported 206 hits. Counts by rule and file class:
+
+| rule | license | code | prose |
+|---|---:|---:|---:|
+| `fingerprint` | 156 | 11 | 6 |
+| `item_path` | 0 | 26 | 7 |
+| `stand_in_name` | 0 | 0 | 0 |
 
 ## Part 2 — `chanchi audit open --sha256`
 
@@ -290,6 +309,9 @@ All slugs and bodies use `tmp_path` git repos only.
 | Staged file quoting a scanned synthetic consumer item | Reject (`item_path` and/or `fingerprint`) |
 | Staged generic chanchi prose with no consumer overlap | Accept (exit 0) |
 | Staged text copying chanchi boilerplate from `skills/` and `agents/` at **`HEAD`** only | Accept — allowlist suppresses shared shingles |
+| Consumer license and code text also present in the candidate | Accept — those files are not fingerprinted; prose still rejects |
+| Single-character tokens | Dropped before shingling; they neither form a shingle nor change one |
+| Staged text copying `README.md` or `FEATURE_MAP.md` at **`HEAD`** | Accept — allowlist suppresses those shingles |
 
 There is **no** tree-wide search for `N` and no fixture that copies committed public prose into the consumer corpus to
 force a pass. Committed-tree false positives at `N = 8` are accepted; the orchestrator runs
@@ -326,7 +348,9 @@ force a pass. Committed-tree false positives at `N = 8` are accepted; the orches
 |---|---|---|
 | Shingles after one shared normalization | Confirmed | Corpus, candidate, allowlist |
 | `N = 8` and threshold 1 | Changed | Owner Revision 4: fixed `N`, no `git ls-files` search; synthetic staged tests prove detection |
-| Allowlist from `HEAD` `skills/` + `agents/` | Changed | Brief asked repo-item allowlist; design limits to `skills/` + `agents/` at `HEAD` — 15 files under `skills/` and `agents/` at `HEAD` (`git ls-tree -r HEAD -- skills agents`) |
+| Allowlist from `HEAD` `skills/` + `agents/` + `README.md` + `FEATURE_MAP.md` | Changed | Revision 4 limited the allowlist to `skills/` + `agents/` at `HEAD`. Revision 5 adds `README.md` and `FEATURE_MAP.md` at `HEAD` |
+| Prose-only fingerprints | Changed | Revision 5: corpus and candidate files limited to `.md`, `.mdc`, `.mdx`, `.txt`. `item_path` and `stand_in_name` still scan every file |
+| Drop one-character tokens | Changed | Revision 5: after normalization, before shingling |
 | Consumer-only corpus | Changed | Brief scan targets registered projects; design excludes chanchi via `main_worktree()` so public agent paths are not corpus fodder |
 | Check-time file read for fingerprints | Confirmed | No migration |
 | `ChanchiError` + `privacy_leak` | Confirmed | Findings under `error.details` |
