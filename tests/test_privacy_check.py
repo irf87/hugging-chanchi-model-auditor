@@ -704,6 +704,124 @@ def test_added_lines_mismatch_does_not_silence_files():
     assert privacy._fingerprints("docs/other.md", text, {PHRASE}, added["docs/other.md"])
 
 
+REF_NAME = "synthetic-consumer-x"
+REF_ITEM = ".agents/skills/skill-chanchi-synthetic-consumer-x"
+HIDDEN_PHRASE = "indigo thistle marble cactus violin quartz nebula kettle"
+
+
+def _reference_root(tmp_path, name: str, body: str, item: str) -> Path:
+    root = _init(tmp_path / name)
+    _put(root, f"{item}/SKILL.md", _skill(Path(item).name, body))
+    return root
+
+
+def _link_reference(repo: Path, name: str, root: Path) -> None:
+    folder = repo / "external-references"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).symlink_to(root, target_is_directory=True)
+
+
+def _snapshot(root: Path) -> list[tuple]:
+    rows = []
+    for path in sorted(root.rglob("*")):
+        st = path.lstat()
+        rows.append((path.relative_to(root).as_posix(), st.st_mtime_ns, st.st_size))
+    return rows
+
+
+def _hide_database(tmp_path, monkeypatch) -> Path:
+    path = tmp_path / "missing-db" / "chanchi.db"
+    monkeypatch.setenv("CHANCHI_DB", str(path))
+    return path
+
+
+def test_privacy_check_reads_external_references_without_a_database(tmp_path, monkeypatch, capsys):
+    db_path = _hide_database(tmp_path, monkeypatch)
+    root = _reference_root(tmp_path, REF_NAME, PHRASE, REF_ITEM)
+    before = _snapshot(root)
+    repo = _tree(tmp_path, monkeypatch)
+    _link_reference(repo, REF_NAME, root)
+    _stage(repo, "docs/quote.md", f"The notes live at {REF_ITEM} in the fixture.\n{PHRASE}\n")
+    error = _fail(capsys, "privacy", "check", "--staged")
+    assert error["details"]["counts"]["item_path"] == 1
+    assert error["details"]["counts"]["fingerprint"] == 1
+    assert _findings(error, "fingerprint")[0]["match_sha256"] == _shingle_hash(PHRASE)
+    assert all(item["code"] != "corpus_empty" for item in error["details"]["scan_warnings"])
+    assert not db_path.exists()
+    assert _snapshot(root) == before
+    _no_secret(json.dumps(error), PHRASE, REF_ITEM, REF_NAME, str(tmp_path), str(root))
+
+
+def test_privacy_check_reads_external_references_from_a_linked_worktree(tmp_path, monkeypatch, capsys):
+    _hide_database(tmp_path, monkeypatch)
+    root = _reference_root(tmp_path, REF_NAME, PHRASE, REF_ITEM)
+    repo = _tree(tmp_path, monkeypatch)
+    _link_reference(repo, REF_NAME, root)
+    worktree = tmp_path / "synthetic-consumer-tree-link"
+    _git(repo, "worktree", "add", str(worktree))
+    monkeypatch.chdir(worktree)
+    _stage(worktree, "docs/quote.md", f"The notes live at {REF_ITEM} in the fixture.\n{PHRASE}\n")
+    error = _fail(capsys, "privacy", "check", "--staged")
+    assert error["details"]["counts"]["item_path"] == 1
+    assert error["details"]["counts"]["fingerprint"] == 1
+    _no_secret(json.dumps(error), PHRASE, REF_ITEM, str(root), str(worktree))
+
+
+def test_privacy_check_ignores_dangling_file_and_self_references(tmp_path, monkeypatch, capsys):
+    _hide_database(tmp_path, monkeypatch)
+    repo = _tree(tmp_path, monkeypatch)
+    _put(repo, f"{REF_ITEM}/SKILL.md", _skill(Path(REF_ITEM).name, PHRASE))
+    folder = repo / "external-references"
+    folder.mkdir()
+    (folder / "dangling").symlink_to(tmp_path / "missing-synthetic-consumer")
+    (folder / "a-file").symlink_to(repo / "README.md")
+    (folder / "self").symlink_to(repo, target_is_directory=True)
+    _stage(repo, "docs/quote.md", f"The notes live at {REF_ITEM} in the fixture.\n{PHRASE}\n")
+    payload = _ok(capsys, "privacy", "check", "--staged")
+    assert payload["scan_warnings"] == [
+        {"code": "corpus_empty", "reason": "no consumer items are available"}
+    ]
+    assert payload["counts"]["item_path"] == 0
+    assert payload["counts"]["fingerprint"] == 0
+
+
+def test_privacy_check_does_not_follow_a_symlink_inside_a_reference(tmp_path, monkeypatch, capsys):
+    _hide_database(tmp_path, monkeypatch)
+    root = _reference_root(tmp_path, REF_NAME, PHRASE, REF_ITEM)
+    hidden = _reference_root(
+        tmp_path, "synthetic-consumer-hidden", HIDDEN_PHRASE,
+        ".agents/skills/skill-chanchi-synthetic-consumer-hidden",
+    )
+    link = root / ".agents/skills/skill-chanchi-synthetic-consumer-hidden"
+    link.symlink_to(
+        hidden / ".agents/skills/skill-chanchi-synthetic-consumer-hidden",
+        target_is_directory=True,
+    )
+    repo = _tree(tmp_path, monkeypatch)
+    _link_reference(repo, REF_NAME, root)
+    _stage(repo, "docs/quote.md", f"{HIDDEN_PHRASE}\n")
+    payload = _ok(capsys, "privacy", "check", "--staged", "--counts-only")
+    assert payload["counts"]["fingerprint"] == 0
+    assert all(item["code"] != "corpus_empty" for item in payload["scan_warnings"])
+
+
+def test_privacy_check_counts_a_registered_reference_once(tmp_path, conn, db_env, monkeypatch, capsys):
+    root = _reference_root(tmp_path, REF_NAME, PHRASE, REF_ITEM)
+    projects.register(conn, root)
+    inventory.scan(conn, project=REF_NAME)
+    before_db = db_env.read_bytes()
+    before_tree = _snapshot(root)
+    repo = _tree(tmp_path, monkeypatch)
+    _link_reference(repo, REF_NAME, root)
+    _stage(repo, "docs/quote.md", f"The notes live at {REF_ITEM} in the fixture.\n{PHRASE}\n")
+    error = _fail(capsys, "privacy", "check", "--staged")
+    assert error["details"]["counts"]["item_path"] == 1
+    assert error["details"]["counts"]["fingerprint"] == 1
+    assert db_env.read_bytes() == before_db
+    assert _snapshot(root) == before_tree
+    _no_secret(json.dumps(error), PHRASE, REF_ITEM, str(root))
+
+
 def test_privacy_check_staged_section_mismatch_is_not_silent(tmp_path, conn, monkeypatch, capsys):
     """An extra patch section must not turn a staged hit into a clean result."""
     _consumer(tmp_path, conn, "synthetic-consumer-one", PHRASE)

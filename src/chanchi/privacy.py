@@ -116,14 +116,100 @@ def _open_readonly(path: Path) -> sqlite3.Connection:
 
 
 def _corpus(top: Path) -> tuple[bool, set[str], list[_Item], list[dict]]:
+    here = projects.main_worktree(top)
+    covered: set[Path] = set()
+    if here is not None:
+        covered.add(here)
     path = db.operational_path()
-    if not path.is_file():
-        return False, set(), [], [_CORPUS_EMPTY]
-    conn = _open_readonly(path)
+    if path.is_file():
+        conn = _open_readonly(path)
+        try:
+            active, shingles, items, warnings = _load_corpus(conn, top)
+            covered.update(_registered_locator_dirs(conn))
+        finally:
+            conn.close()
+    else:
+        active, shingles, items, warnings = False, set(), [], [dict(_CORPUS_EMPTY)]
+    ref_shingles, ref_items = _reference_corpus(top, here, covered)
+    if ref_items:
+        warnings = [item for item in warnings if item.get("code") != "corpus_empty"]
+        shingles.update(ref_shingles)
+        items.extend(ref_items)
+        active = True
+    if not active:
+        if not any(item.get("code") == "corpus_empty" for item in warnings):
+            warnings.append(dict(_CORPUS_EMPTY))
+        return False, set(), [], warnings
+    return True, shingles, items, warnings
+
+
+def _registered_locator_dirs(conn: sqlite3.Connection) -> set[Path]:
+    found: set[Path] = set()
+    rows = conn.execute(
+        "SELECT l.value AS value FROM project_locators l "
+        "JOIN projects p ON p.id = l.project_id "
+        "WHERE l.kind = 'path' AND p.registered_at IS NOT NULL"
+    )
+    for row in rows:
+        try:
+            candidate = Path(row["value"]).resolve()
+        except OSError:
+            continue
+        if candidate.is_dir():
+            found.add(candidate)
+    return found
+
+
+def _reference_corpus(
+    top: Path, here: Path | None, covered: set[Path]
+) -> tuple[set[str], list[_Item]]:
+    """Items from direct `external-references` symlinks on the main worktree.
+
+    Read-only. A dangling link, a link to a file, the repository under test, and a
+    target already named by a registered path locator are skipped. Nothing is written.
+    """
+    if here is None:
+        return set(), []
+    folder = here / "external-references"
     try:
-        return _load_corpus(conn, top)
-    finally:
-        conn.close()
+        if not folder.is_dir():
+            return set(), []
+        entries = sorted(folder.iterdir(), key=lambda entry: entry.name)
+    except OSError:
+        return set(), []
+    allow = _allowlist(top)
+    shingles: set[str] = set()
+    items: list[_Item] = []
+    for entry in entries:
+        target = _reference_target(entry, here, covered)
+        if target is None:
+            continue
+        covered.add(target)
+        found, _skipped = inventory.walk(target, list(inventory.DEFAULT_ROOTS))
+        for item in found:
+            rel = item["path"]
+            items.append(_Item(rel, _is_directory(target, rel), inventory.DEFAULT_ROOTS))
+            for file, blob in _read_item(target / rel):
+                if not _is_prose(file):
+                    continue
+                for phrase, _lines in _shingles(blob):
+                    if phrase not in allow:
+                        shingles.add(phrase)
+    return shingles, items
+
+
+def _reference_target(entry: Path, here: Path, covered: set[Path]) -> Path | None:
+    try:
+        if not entry.is_symlink():
+            return None
+        target = entry.resolve(strict=True)
+    except OSError:
+        return None
+    if not target.is_dir() or target in covered:
+        return None
+    if projects.main_worktree(target) == here:
+        return None
+    return target
 
 
 def _load_corpus(conn: sqlite3.Connection, top: Path) -> tuple[bool, set[str], list[_Item], list[dict]]:

@@ -28,7 +28,18 @@ def test_detect_in_worktree_derives_slug_from_main_repo(tmp_path):
     subprocess.run(["git", "worktree", "add", "../demo-app-feature"], cwd=repo, check=True)
     slug, path = projects.detect(worktree)
     assert slug == "demo-app"
-    assert path.endswith("demo-app-feature")
+    assert path == str(repo.resolve())
+
+
+def test_first_record_from_a_linked_worktree_stores_the_main_worktree_path(conn, tmp_path):
+    repo = _init_repo(tmp_path / "demo-app")
+    worktree = tmp_path / "demo-app-feature"
+    _git(repo, "worktree", "add", "../demo-app-feature")
+    slug, path = projects.detect(worktree)
+    with db.transaction(conn):
+        projects.ensure(conn, slug, path)
+    stored = conn.execute("SELECT path FROM projects WHERE slug = ?", (slug,)).fetchone()["path"]
+    assert stored == str(repo.resolve())
 
 
 def test_detect_outside_git_fails(tmp_path):
