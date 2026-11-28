@@ -14,7 +14,8 @@ LEGACY_PREFIX = "chanchi-"
 GLOBAL_MARK = "chanchi-global-"  # names of global items (docs/designs/global-items.md); never chanchi's own
 COMPAT_DIRS = (Path(".agents") / "skills", Path(".claude") / "skills")
 SUGGESTED_CONFIG_LINE = (
-    "When assigning sessions use the `skill-chanchi-model-selection` skill; when orchestrating and "
+    "When assigning sessions use the `skill-chanchi-model-selection` skill, or to answer how "
+    "effective a model is for a task type; when orchestrating and "
     "auditing sessions use the `skill-chanchi-session-audit` skill; at the end of each conversation, "
     "writer roles use the `skill-chanchi-lessons` skill."
 )

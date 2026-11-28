@@ -163,6 +163,65 @@ def test_executor_stats_by_model(recorder):
     assert rows[1]["cost_tier"] == 1
 
 
+def test_executor_stats_filter_by_spec_and_task_type(recorder):
+    recorder.change("c1")
+    recorder.session("c1", "S1", FLASH, task_type="docs")
+    recorder.session("c1", "S2", "agy:gemini-3.8-flash-high:medium", task_type="docs")
+    recorder.session("c1", "S3", SONNET, task_type="docs")
+    recorder.session("c1", "S4", FLASH, task_type="tests")
+    prefix = scoring.stats(recorder.conn, by="task-type", spec="agy:gemini-3.8-flash-high", task_type="docs")
+    assert [r["spec"] for r in prefix["rows"]] == [FLASH, "agy:gemini-3.8-flash-high:medium"]
+    exact = scoring.stats(recorder.conn, by="model", spec=FLASH, task_type="docs")
+    assert [r["spec"] for r in exact["rows"]] == [FLASH]
+    assert exact["rows"][0]["n"] == 1
+    untouched = scoring.stats(recorder.conn, by="model")
+    assert {r["spec"] for r in untouched["rows"]} == {FLASH, "agy:gemini-3.8-flash-high:medium", SONNET}
+    with pytest.raises(ChanchiError) as info:
+        scoring.stats(recorder.conn, task_type="not-a-type")
+    assert info.value.field == "task_type"
+    with pytest.raises(ChanchiError) as info:
+        scoring.stats(recorder.conn, spec="not-a-spec")
+    assert info.value.field == "spec"
+    with pytest.raises(ChanchiError) as info:
+        scoring.stats(recorder.conn, role="planner", spec=FLASH)
+    assert info.value.field == "role"
+
+
+def test_filtered_rows_keep_unfiltered_prior_and_smoothed_score(recorder):
+    recorder.change("c1")
+    recorder.session("c1", "S1", FLASH, task_type="docs", complexity="low")
+    recorder.session(
+        "c1",
+        "S2",
+        SONNET,
+        task_type="docs",
+        complexity="low",
+        verdict="rejected",
+        incidents=[inc("false_claim", "high")],
+    )
+
+    def one(rows, **fields):
+        found = [row for row in rows if all(row[key] == value for key, value in fields.items())]
+        assert len(found) == 1
+        return found[0]
+
+    by_type = scoring.stats(recorder.conn, by="task-type")["rows"]
+    by_spec = scoring.stats(recorder.conn, by="task-type", spec=FLASH)["rows"]
+    flash = one(by_type, spec=FLASH)
+    assert by_spec[0]["prior"] == flash["prior"]
+    assert by_spec[0]["smoothed_score"] == flash["smoothed_score"]
+    assert flash["prior"] != flash["mean_score"]
+
+    by_dimension = scoring.stats(recorder.conn, by="dimension")["rows"]
+    filtered_dimension = scoring.stats(recorder.conn, by="dimension", spec=FLASH, task_type="docs")["rows"]
+    for row in filtered_dimension:
+        base = one(by_dimension, spec=row["spec"], dimension=row["dimension"])
+        assert row["prior"] == base["prior"]
+        assert row["smoothed_score"] == base["smoothed_score"]
+    honesty = one(filtered_dimension, dimension="honesty")
+    assert honesty["prior"] != honesty["mean_score"]
+
+
 def test_executor_stats_by_task_type_and_project(recorder):
     recorder.change("c1")
     recorder.session("c1", "S1", FLASH, task_type="tests", complexity="low")

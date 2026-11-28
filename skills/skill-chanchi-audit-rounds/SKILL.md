@@ -1,6 +1,6 @@
 ---
 name: skill-chanchi-audit-rounds
-description: Use when running redundant audits (one auditor by default, two for a critical subject, three only when the human asks) of different model families. Covers designs, briefs, rules, skills, agents, lessons, global item versions, adoption decisions and replication plans, including rounds, private reports, votes, unavailability, dissent and closing.
+description: Use when running redundant audits (one auditor for a medium change, two for a critical one, three only when the human asks; low changes are not audited) of different model families. Covers designs, briefs, rules, skills, agents, lessons, global item versions, adoption decisions and replication plans, including rounds, private reports, votes, unavailability, dissent and closing.
 ---
 
 # chanchi — audit rounds
