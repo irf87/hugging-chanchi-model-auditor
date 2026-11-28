@@ -19,7 +19,7 @@ from chanchi.errors import ChanchiError
 N = 8
 FIX = "move the content to SYNC/"
 _PROSE = frozenset({".md", ".mdc", ".mdx", ".txt"})
-_ALLOWLIST = ("skills", "agents", "README.md", "FEATURE_MAP.md")
+_ALLOWLIST = ("skills", "agents", "src", "README.md", "FEATURE_MAP.md")
 _DETAILS = {
     "item_path": "item_path matches a consumer item",
     "stand_in_name": "stand_in_name matches a placeholder",

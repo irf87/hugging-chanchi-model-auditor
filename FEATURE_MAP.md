@@ -704,5 +704,5 @@ Covered by: tests/test_privacy_check.py
   fingerprint rules with `corpus_empty`; stand-ins still run, except `--tracked` does not scan prose for them.
 - `--staged` reports a fingerprint or a stand-in only when it touches an added line. Added, renamed and
   symlink paths, and symlink targets, are scanned too. Deletions, gitlinks and non-UTF-8 blobs are skipped.
-- The fingerprint allowlist is `skills/`, `agents/`, `README.md` and `FEATURE_MAP.md` at `HEAD`, never the index or the worktree. Fingerprints run on prose (`.md`, `.mdc`, `.mdx`, `.txt`) only; one-character tokens are dropped before shingling. `item_path` and `stand_in_name` still scan every file.
+- The fingerprint allowlist is `skills/`, `agents/`, `src/`, `README.md` and `FEATURE_MAP.md` at `HEAD`, never the index or the worktree. Fingerprints run on prose (`.md`, `.mdc`, `.mdx`, `.txt`) only; one-character tokens are dropped before shingling. `item_path` and `stand_in_name` still scan every file.
 - `match_sha256` is the first 16 hex characters of the SHA-256 of the normalized 8-word shingle.

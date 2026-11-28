@@ -261,6 +261,17 @@ def test_privacy_check_ignores_single_letter_tokens(tmp_path, conn, monkeypatch,
     assert found[0]["match_sha256"] == _shingle_hash(BARE)
 
 
+def test_privacy_check_allowlists_src_at_head(tmp_path, conn, monkeypatch, capsys):
+    """Public code under src/ at HEAD is allowlisted; a copy in other prose is not a hit."""
+    _consumer(tmp_path, conn, "synthetic-consumer-one", PHRASE)
+    repo = _tree(tmp_path, monkeypatch)
+    _put(repo, "src/constants.py", f"VALUES = ({PHRASE!r},)\n")
+    _commit(repo, "public constants")
+    _stage(repo, "docs/plan.md", f"The notes quote {PHRASE}.\n")
+    payload = _ok(capsys, "privacy", "check", "--staged")
+    assert payload == {"ok": True}
+
+
 def test_privacy_check_allowlists_readme_and_feature_map(tmp_path, conn, monkeypatch, capsys):
     """README.md and FEATURE_MAP.md at HEAD are allowlist sources; other prose is not."""
     _consumer(tmp_path, conn, "synthetic-consumer-one", SHARED)
@@ -391,6 +402,65 @@ def test_privacy_check_pre_commit_hook(tmp_path, monkeypatch):
     readme.write_text("initial public note\nSee Project B before publishing.\n", encoding="utf-8")
     leak(_git(repo, "commit", "-a", "-m", "edit tracked", check=False, env=_git_env()))
     assert not db_path.exists()
+
+
+def test_privacy_check_sees_the_corpus_with_hook_git_env(tmp_path, conn, monkeypatch, capsys):
+    """GIT_DIR and GIT_INDEX_FILE must not hide a consumer corpus from the check."""
+    _consumer(tmp_path, conn, "synthetic-consumer-one", PHRASE)
+    repo = _tree(tmp_path, monkeypatch)
+    _stage(repo, "docs/quote.md", f"{PHRASE}\n")
+    git_dir = _git(repo, "rev-parse", "--absolute-git-dir").stdout.strip()
+    monkeypatch.setenv("GIT_DIR", git_dir)
+    monkeypatch.setenv("GIT_INDEX_FILE", f"{git_dir}/index")
+    error = _fail(capsys, "privacy", "check", "--counts-only")
+    assert error["details"]["counts"]["fingerprint"] >= 1
+    assert all(item["code"] != "corpus_empty" for item in error["details"]["scan_warnings"])
+    _no_secret(json.dumps(error), PHRASE, ITEM, str(tmp_path))
+
+
+def test_privacy_check_pre_commit_hook_rejects_consumer_fingerprint(tmp_path, conn, db_env):
+    """The real pre-commit hook rejects a consumer phrase in a linked worktree.
+
+    Git exports GIT_DIR for a linked worktree. Both commit forms must still fail
+    with a fingerprint hit. `git commit <path>` reads a temporary index, so a
+    stand-in staged beside that path must not be part of the result.
+    """
+    _consumer(tmp_path, conn, "synthetic-consumer-one", PHRASE)
+    main = _init(tmp_path / "synthetic-hook-main")
+    _put(main, "readme.txt", "initial public note\n")
+    _commit(main, "init")
+    repo = tmp_path / "synthetic-hook-repo"
+    _git(main, "worktree", "add", "-q", str(repo), "-b", "hook-side")
+    _git(repo, "config", "core.hooksPath", str(HOOKS))
+
+    def _git_env():
+        cleaned = os.environ.copy()
+        for key in list(cleaned):
+            if key.startswith("GIT_"):
+                del cleaned[key]
+        cleaned["CHANCHI_DB"] = str(db_env)
+        return cleaned
+
+    def leak(result):
+        assert result.returncode != 0, result.stderr or result.stdout
+        start = result.stderr.find("{")
+        assert start != -1, result.stderr or result.stdout
+        payload, _ = json.JSONDecoder().raw_decode(result.stderr[start:])
+        assert payload["ok"] is False
+        error = payload["error"]
+        assert error["code"] == "privacy_leak"
+        assert error["details"]["counts"]["fingerprint"] >= 1
+        _no_secret(result.stdout + result.stderr, PHRASE, ITEM, "Project B", str(tmp_path))
+        return error
+
+    _put(repo, "docs/leak.md", "See Project B before publishing.\n")
+    _put(repo, "docs/quote.md", f"{PHRASE}\n")
+    _git(repo, "add", "--", "docs/leak.md", "docs/quote.md", env=_git_env())
+    error = leak(_git(repo, "commit", "-m", "add path", "--", "docs/quote.md", check=False, env=_git_env()))
+    assert error["details"]["counts"]["stand_in_name"] == 0
+    _git(repo, "reset", "-q", env=_git_env())
+    (repo / "readme.txt").write_text(f"initial public note\n{PHRASE}\n", encoding="utf-8")
+    leak(_git(repo, "commit", "-a", "-m", "edit tracked", check=False, env=_git_env()))
 
 
 def test_privacy_command_takes_no_project_flag(capsys):

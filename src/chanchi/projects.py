@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import subprocess
 from collections.abc import Iterator, Sequence
@@ -37,14 +38,113 @@ class Scope:
     slug: str | None
 
 
+# Names from `git rev-parse --local-env-vars`, filled on first use. A hook exports these so
+# later git commands keep reading the repository that invoked the hook.
+_LOCAL_ENV_NAMES: tuple[str, ...] | None = None
+# Common-dir identity of a path, keyed by the resolved path and whether the hook environment
+# was visible. Foreign repositories must not reuse an answer taken under GIT_DIR.
+_REPO_KEY: dict[tuple, str | None] = {}
+
+
+def _local_env_names() -> tuple[str, ...]:
+    """The GIT_* variables that bind later git commands to one repository."""
+    global _LOCAL_ENV_NAMES
+    if _LOCAL_ENV_NAMES is not None:
+        return _LOCAL_ENV_NAMES
+    clean = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--local-env-vars"],
+            capture_output=True,
+            check=False,
+            env=clean,
+        )
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
+        result = None
+    if result is not None and result.returncode == 0:
+        names = tuple(result.stdout.decode("utf-8", "replace").split())
+    else:
+        names = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+    _LOCAL_ENV_NAMES = names or ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+    return _LOCAL_ENV_NAMES
+
+
+def _active_local_env() -> tuple[tuple[str, str], ...]:
+    return tuple((name, os.environ[name]) for name in _local_env_names() if name in os.environ)
+
+
+def _without_local_git_env() -> dict[str, str]:
+    drop = set(_local_env_names())
+    return {key: value for key, value in os.environ.items() if key not in drop}
+
+
+def _common_dir(cwd: Path | str, env: dict[str, str] | None) -> str | None:
+    """Absolute git common dir of `cwd`, or None when that path is not a repository."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            check=False,
+        )
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
+        return None
+    if result.returncode != 0:
+        return None
+    text = result.stdout.decode("utf-8", "replace").strip()
+    if not text:
+        return None
+    try:
+        return str(Path(text).resolve())
+    except OSError:
+        return text
+
+
+def _repository_key(cwd: Path | str, *, inherit: bool) -> str | None:
+    active = _active_local_env()
+    resolved = str(Path(cwd).resolve())
+    cache_key = (resolved, inherit, active, str(Path.cwd()) if inherit else "")
+    if cache_key in _REPO_KEY:
+        return _REPO_KEY[cache_key]
+    value = _common_dir(cwd, None if inherit else _without_local_git_env())
+    _REPO_KEY[cache_key] = value
+    return value
+
+
+def _git_subprocess_env(cwd: Path | str) -> dict[str, str] | None:
+    """Environment for one git command at `cwd`.
+
+    None keeps the process environment. That is required for the repository under test: a hook's
+    GIT_INDEX_FILE is the staged index, including the temporary index of `git commit <path>`.
+    Any other repository is run with `git rev-parse --local-env-vars` removed. Left in place,
+    GIT_DIR makes `rev-parse --git-common-dir` answer for the hook repository and every consumer
+    looks like the checkout under test.
+    """
+    if not _active_local_env():
+        return None
+    here = _repository_key(Path.cwd(), inherit=True)
+    target = _repository_key(cwd, inherit=False)
+    if here is not None and here == target:
+        return None
+    return _without_local_git_env()
+
+
 def git_bytes(cwd: Path | str, *args: str) -> bytes | None:
     """Run one git command and return stdout bytes, or None when git is missing or it fails.
 
     Stdout is not decoded or stripped, so callers can keep NUL-separated records and
-    reject non-UTF-8 blobs themselves.
+    reject non-UTF-8 blobs themselves. Calls against a repository other than the one named by
+    the hook environment drop git's local variables; calls against that repository keep them.
     """
     try:
-        result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=False)
+        result = subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            env=_git_subprocess_env(cwd),
+            capture_output=True,
+            check=False,
+        )
     except (FileNotFoundError, NotADirectoryError, PermissionError):
         return None
     if result.returncode != 0:

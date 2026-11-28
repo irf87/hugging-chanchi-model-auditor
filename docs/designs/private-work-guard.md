@@ -153,8 +153,8 @@ shingle reports a finding.
 owner choice after audit 21.
 
 **Allowlist (from `HEAD`, never the working tree).** Build shingles of length `N` from every UTF-8 text file under
-`skills/` and `agents/` at **`HEAD`**, plus `README.md` and `FEATURE_MAP.md` at **`HEAD`**
-(`git ls-tree -r HEAD -- skills agents README.md FEATURE_MAP.md` + `git show HEAD:<path>`). Consumer
+`skills/`, `agents/` and `src/` at **`HEAD`**, plus `README.md` and `FEATURE_MAP.md` at **`HEAD`**
+(`git ls-tree -r HEAD -- skills agents src README.md FEATURE_MAP.md` + `git show HEAD:<path>`). Consumer
 shingles present in the allowlist are dropped from the index.
 
 **Index build at check time (no new table).** For each consumer `project_items` row, read UTF-8 prose files from that
@@ -308,7 +308,7 @@ All slugs and bodies use `tmp_path` git repos only.
 |---|---|
 | Staged file quoting a scanned synthetic consumer item | Reject (`item_path` and/or `fingerprint`) |
 | Staged generic chanchi prose with no consumer overlap | Accept (exit 0) |
-| Staged text copying chanchi boilerplate from `skills/` and `agents/` at **`HEAD`** only | Accept — allowlist suppresses shared shingles |
+| Staged text copying chanchi boilerplate from `skills/`, `agents/` and `src/` at **`HEAD`** only | Accept — allowlist suppresses shared shingles |
 | Consumer license and code text also present in the candidate | Accept — those files are not fingerprinted; prose still rejects |
 | Single-character tokens | Dropped before shingling; they neither form a shingle nor change one |
 | Staged text copying `README.md` or `FEATURE_MAP.md` at **`HEAD`** | Accept — allowlist suppresses those shingles |
@@ -348,7 +348,7 @@ force a pass. Committed-tree false positives at `N = 8` are accepted; the orches
 |---|---|---|
 | Shingles after one shared normalization | Confirmed | Corpus, candidate, allowlist |
 | `N = 8` and threshold 1 | Changed | Owner Revision 4: fixed `N`, no `git ls-files` search; synthetic staged tests prove detection |
-| Allowlist from `HEAD` `skills/` + `agents/` + `README.md` + `FEATURE_MAP.md` | Changed | Revision 4 limited the allowlist to `skills/` + `agents/` at `HEAD`. Revision 5 adds `README.md` and `FEATURE_MAP.md` at `HEAD` |
+| Allowlist from `HEAD` `skills/` + `agents/` + `src/` + `README.md` + `FEATURE_MAP.md` | Changed | Revision 4 limited the allowlist to `skills/` + `agents/` at `HEAD`. Revision 5 adds `README.md`, `FEATURE_MAP.md` and `src/` at `HEAD` (chanchi's public code; consumer items quote it) |
 | Prose-only fingerprints | Changed | Revision 5: corpus and candidate files limited to `.md`, `.mdc`, `.mdx`, `.txt`. `item_path` and `stand_in_name` still scan every file |
 | Drop one-character tokens | Changed | Revision 5: after normalization, before shingling |
 | Consumer-only corpus | Changed | Brief scan targets registered projects; design excludes chanchi via `main_worktree()` so public agent paths are not corpus fodder |
