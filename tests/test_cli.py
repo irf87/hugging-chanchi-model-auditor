@@ -114,6 +114,52 @@ def test_stats_and_recommend_rating_lookup(ready):
     assert with_project["candidates"] == without["candidates"]
 
 
+def test_stats_filter_keeps_population_prior(ready):
+    capsys = ready
+    ok(capsys, "models", "add", "--agent", "claude", "--model", "sonnet", "--cost", "2", "--efforts", "medium")
+    ok(capsys, "change", "open", "priors", "--kind", "adhoc", "--planner", "claude:opus:high")
+    ok(
+        capsys, "session", "start", "priors", "S1", "--executor", "agy:gemini-3.8-flash-high:high",
+        "--task-type", "docs", "--complexity", "low", "--tasks", "1",
+    )
+    ok(capsys, "session", "report", "priors", "S1", "--status", "COMPLETE")
+    ok(capsys, "session", "audit", "priors", "S1", "--verdict", "accepted")
+    ok(
+        capsys, "session", "start", "priors", "S2", "--executor", "claude:sonnet:medium",
+        "--task-type", "docs", "--complexity", "low", "--tasks", "1",
+    )
+    ok(
+        capsys, "incident", "add", "priors", "--session", "S2", "--code", "false_claim",
+        "--severity", "high", "--detected-by", "planner_audit", "--desc", "invented count",
+        "--evidence", "audit note",
+    )
+    ok(capsys, "session", "report", "priors", "S2", "--status", "COMPLETE")
+    ok(capsys, "session", "audit", "priors", "S2", "--verdict", "rejected")
+
+    def one(rows, **fields):
+        found = [row for row in rows if all(row[key] == value for key, value in fields.items())]
+        assert len(found) == 1
+        return found[0]
+
+    by_type = ok(capsys, "stats", "--by", "task-type")["rows"]
+    by_spec = ok(capsys, "stats", "--by", "task-type", "--spec", "agy:gemini-3.8-flash-high:high")["rows"]
+    flash = one(by_type, spec="agy:gemini-3.8-flash-high:high")
+    assert by_spec[0]["prior"] == flash["prior"]
+    assert by_spec[0]["smoothed_score"] == flash["smoothed_score"]
+
+    by_dimension = ok(capsys, "stats", "--by", "dimension")["rows"]
+    filtered = ok(
+        capsys, "stats", "--by", "dimension", "--spec", "agy:gemini-3.8-flash-high:high", "--task-type", "docs",
+    )["rows"]
+    for row in filtered:
+        base = one(by_dimension, spec=row["spec"], dimension=row["dimension"])
+        assert row["prior"] == base["prior"]
+        assert row["smoothed_score"] == base["smoothed_score"]
+
+    assert fail(capsys, "stats", "--role", "planner", "--task-type", "docs")["field"] == "role"
+    assert fail(capsys, "stats", "--role", "human", "--spec", "x:y")["field"] == "role"
+
+
 def test_validation_error_envelope(ready):
     error = fail(ready, "models", "add", "--agent", "claude", "--model", "x", "--cost", "9")
     assert error["field"] == "cost" and error["valid_values"] == [1, 2, 3]

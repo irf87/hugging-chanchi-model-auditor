@@ -194,15 +194,16 @@ def _executor_stats(conn, by, project_id, since, spec=None, task_type=None) -> l
     if task_type is not None:
         catalog.require_task_type(conn, task_type)
     records = executor_records(conn, project_id=project_id, since=since)
+    selected = records
     if parsed is not None:
-        records = [r for r in records if _matches_spec(r, parsed)]
+        selected = [r for r in selected if _matches_spec(r, parsed)]
     if task_type is not None:
-        records = [r for r in records if r["task_type"] == task_type]
+        selected = [r for r in selected if r["task_type"] == task_type]
     if by == "dimension":
-        return _dimension_stats(records)
+        return _dimension_stats(selected, records)
     keys = EXECUTOR_GROUPINGS[by]
     groups: dict = defaultdict(list)
-    for r in records:
+    for r in selected:
         groups[tuple(r[k] for k in keys)].append(r)
     rows = []
     for key, members in groups.items():
@@ -223,14 +224,22 @@ DIMENSION_NOTE = (
 )
 
 
-def _dimension_stats(records: list[dict]) -> list[dict]:
-    """One row per model and dimension, scored from the executor incidents already recorded."""
-    scores = [
+def _dimension_scores(records: list[dict]) -> list[dict]:
+    return [
         {dimension: dimension_score(dimension, r["executor_incidents"]) for dimension in tx.DIMENSIONS}
         for r in records
     ]
+
+
+def _dimension_stats(records: list[dict], population: list[dict] | None = None) -> list[dict]:
+    """One row per model and dimension, scored from the executor incidents already recorded.
+
+    `population` supplies the prior. Spec and task-type filters narrow `records` only.
+    """
+    scores = _dimension_scores(records)
+    population_scores = scores if population is None or population is records else _dimension_scores(population)
     priors = {
-        dimension: _mean([s[dimension] for s in scores]) for dimension in tx.DIMENSIONS
+        dimension: _mean([s[dimension] for s in population_scores]) for dimension in tx.DIMENSIONS
     }
     groups: dict = defaultdict(list)
     for r, s in zip(records, scores):
