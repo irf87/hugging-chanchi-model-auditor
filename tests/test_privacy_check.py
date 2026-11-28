@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from chanchi import cli, inventory, projects
+from chanchi import cli, inventory, privacy, projects
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOKS = ROOT / ".githooks"
@@ -620,3 +620,110 @@ def test_privacy_check_tracked_reads_head_after_cached_removal(tmp_path, conn, m
     assert _findings(error, "fingerprint")[0]["file"] == "docs/quote.md"
     assert _findings(error, "fingerprint")[0]["match_sha256"] == _shingle_hash(PHRASE)
     _no_secret(json.dumps(error), PHRASE, ITEM, str(tmp_path))
+
+
+def test_privacy_check_staged_symlink_to_file_keeps_both_hits(tmp_path, conn, monkeypatch, capsys):
+    """A symlink replaced by a regular file must not hide that file or another add."""
+    _consumer(tmp_path, conn, "synthetic-consumer-one", PHRASE)
+    repo = _tree(tmp_path, monkeypatch)
+    link = repo / "docs" / "link.md"
+    link.parent.mkdir(parents=True)
+    link.symlink_to("target-note")
+    _commit(repo, "link")
+    link.unlink()
+    link.write_text(f"{PHRASE}\nProject A\n", encoding="utf-8")
+    _git(repo, "add", "--", "docs/link.md")
+    _stage(repo, "docs/other.md", "See Project B before publishing.\n")
+    error = _fail(capsys, "privacy", "check", "--staged")
+    assert error["details"]["counts"] == {"item_path": 0, "stand_in_name": 2, "fingerprint": 1}
+    assert {item["file"] for item in _findings(error, "fingerprint")} == {"docs/link.md"}
+    assert _findings(error, "fingerprint")[0]["line"] == 1
+    assert _findings(error, "fingerprint")[0]["match_sha256"] == _shingle_hash(PHRASE)
+    stand_in_lines = {item["file"]: item["line"] for item in _findings(error, "stand_in_name")}
+    assert stand_in_lines == {"docs/link.md": 2, "docs/other.md": 1}
+    _no_secret(json.dumps(error), PHRASE, "Project A", "Project B", ITEM, str(tmp_path))
+
+
+def test_privacy_check_staged_file_to_symlink_keeps_other_file(tmp_path, conn, monkeypatch, capsys):
+    """A regular file replaced by a symlink must not hide another added file."""
+    _consumer(tmp_path, conn, "synthetic-consumer-one", PHRASE)
+    repo = _tree(tmp_path, monkeypatch)
+    _put(repo, "docs/link.md", "old body\n")
+    _commit(repo, "file")
+    link = repo / "docs" / "link.md"
+    link.unlink()
+    link.symlink_to("public-note")
+    _git(repo, "add", "--", "docs/link.md")
+    _stage(repo, "docs/other.md", "See Project B before publishing.\n")
+    error = _fail(capsys, "privacy", "check", "--staged")
+    assert error["details"]["counts"] == {"item_path": 0, "stand_in_name": 1, "fingerprint": 0}
+    found = _findings(error, "stand_in_name")
+    assert found[0]["file"] == "docs/other.md"
+    assert found[0]["line"] == 1
+    _no_secret(json.dumps(error), PHRASE, "Project B", ITEM, str(tmp_path))
+
+
+def test_added_lines_typechange_owns_two_sections():
+    """A `T` entry consumes the delete section and the add section, then the next file."""
+    diff = "\n".join([
+        "diff --git a/docs/link.md b/docs/link.md",
+        "@@ -1 +0,0 @@",
+        "-target-note",
+        "diff --git a/docs/link.md b/docs/link.md",
+        "@@ -0,0 +1,2 @@",
+        f"+{PHRASE}",
+        "+Project A",
+        "diff --git a/docs/other.md b/docs/other.md",
+        "@@ -0,0 +1 @@",
+        "+See Project B before publishing.",
+    ])
+    entries = [
+        {"status": "T", "mode": "100644", "path": "docs/link.md"},
+        {"status": "A", "mode": "100644", "path": "docs/other.md"},
+    ]
+    added = privacy._added_lines(diff, entries)
+    assert added == {"docs/link.md": {1, 2}, "docs/other.md": {1}}
+
+
+def test_added_lines_mismatch_does_not_silence_files():
+    """A section/entry count mismatch scans the post-image instead of dropping every file."""
+    diff = "\n".join([
+        "diff --git a/docs/other.md b/docs/other.md",
+        "@@ -0,0 +1,2 @@",
+        f"+{PHRASE}",
+        "+Project B",
+        "diff --git a/docs/orphan.md b/docs/orphan.md",
+        "@@ -0,0 +1 @@",
+        "+orphan",
+    ])
+    entries = [{"status": "A", "mode": "100644", "path": "docs/other.md"}]
+    added = privacy._added_lines(diff, entries)
+    assert added["docs/other.md"] is None
+    text = f"{PHRASE}\nProject B\n"
+    assert privacy._stand_in_lines("docs/other.md", text, added["docs/other.md"])
+    assert privacy._fingerprints("docs/other.md", text, {PHRASE}, added["docs/other.md"])
+
+
+def test_privacy_check_staged_section_mismatch_is_not_silent(tmp_path, conn, monkeypatch, capsys):
+    """An extra patch section must not turn a staged hit into a clean result."""
+    _consumer(tmp_path, conn, "synthetic-consumer-one", PHRASE)
+    repo = _tree(tmp_path, monkeypatch)
+    _stage(repo, "docs/other.md", f"{PHRASE}\nProject B\n")
+    real = privacy._git
+
+    def extra_section(cwd, *args, text=True):
+        blob = real(cwd, *args, text=text)
+        if text and isinstance(blob, str) and "-U0" in args:
+            return blob + (
+                "diff --git a/docs/orphan.md b/docs/orphan.md\n"
+                "@@ -0,0 +1 @@\n"
+                "+orphan\n"
+            )
+        return blob
+
+    monkeypatch.setattr(privacy, "_git", extra_section)
+    error = _fail(capsys, "privacy", "check", "--staged")
+    assert error["details"]["counts"] == {"item_path": 0, "stand_in_name": 1, "fingerprint": 1}
+    assert _findings(error, "fingerprint")[0]["file"] == "docs/other.md"
+    assert _findings(error, "stand_in_name")[0]["file"] == "docs/other.md"
+    _no_secret(json.dumps(error), PHRASE, "Project B", ITEM, str(tmp_path))

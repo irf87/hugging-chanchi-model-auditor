@@ -258,7 +258,7 @@ def _scan_staged(top: Path, active: bool, shingles: set[str], items: list[_Item]
     raw = _git(top, *_DIFF_CONFIG, "diff", "--cached", "--raw", "-z", "--no-ext-diff", "--no-color") or ""
     entries = _parse_raw(raw)
     patch = _git(top, *_DIFF_CONFIG, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff") or ""
-    added = _added_lines(patch, [entry["path"] for entry in entries])
+    added = _added_lines(patch, entries)
     findings: list[dict] = []
     for entry in entries:
         if entry["status"].startswith("D") or entry["mode"] == "160000":
@@ -283,7 +283,7 @@ def _scan_staged(top: Path, active: bool, shingles: set[str], items: list[_Item]
         except UnicodeDecodeError:
             continue
         findings.extend(
-            _scan_text(path, text, active, shingles, items, added.get(path, set()), fingerprint=_is_prose(path))
+            _scan_text(path, text, active, shingles, items, added.get(path), fingerprint=_is_prose(path))
         )
     return findings
 
@@ -559,19 +559,35 @@ def _parse_raw(blob: str) -> list[dict]:
     return entries
 
 
-def _added_lines(diff: str, paths: list[str]) -> dict[str, set[int]]:
-    """Added new-file line numbers, keyed by `paths` from `git diff --raw -z`.
+def _added_lines(diff: str, entries: list[dict]) -> dict[str, set[int] | None]:
+    """Added new-file line numbers, keyed by the post-image path.
 
-    Sections and paths are paired in order. `+++` and `---` count as headers only
-    while no hunk lines remain; a hunk's `@@` new-line count decides that. Inside
-    a hunk, text that starts with `++ ` is an added line, not a new file header.
+    Sections and raw entries are paired in order. A type change (`T`) owns two
+    patch sections; every other entry owns one. `+++` and `---` count as headers
+    only while no hunk lines remain; a hunk's `@@` new-line count decides that.
+    Inside a hunk, text that starts with `++ ` is an added line, not a new file
+    header.
+
+    When the section count does not match, every entry maps to `None` so the
+    caller scans that file's whole post-image. A mismatch never yields an empty
+    line set, and it never drops the other files.
     """
-    added = {path: set() for path in paths}
     sections = _diff_sections(diff)
-    if len(sections) != len(paths):
-        return added
-    for path, section in zip(paths, sections):
-        added[path].update(_hunk_added(section))
+    spans = [2 if entry["status"][:1] == "T" else 1 for entry in entries]
+    if sum(spans) != len(sections):
+        return {entry["path"]: None for entry in entries}
+    added: dict[str, set[int] | None] = {}
+    cursor = 0
+    for entry, span in zip(entries, spans):
+        lines: set[int] = set()
+        for section in sections[cursor:cursor + span]:
+            lines.update(_hunk_added(section))
+        cursor += span
+        path = entry["path"]
+        prior = added.get(path)
+        if isinstance(prior, set):
+            lines.update(prior)
+        added[path] = lines
     return added
 
 
