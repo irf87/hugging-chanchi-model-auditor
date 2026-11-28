@@ -670,6 +670,22 @@ budget chooses the executors.
 6. Decide where the global items chanchi builds for a user (not exclusive to chanchi) live. They
    belong to the user, like the database, so they are never committed to this repository: they go
    to the user's home or to a path in `.gitignore` (owner's rule, 2026-11-21).
+7. **Optimize rules files and ship a skill for it** (owner, 2026-11-28). Shrink chanchi's own
+   `AGENTS.md`, then build a skill that lets any project optimize its own rules file. Needs
+   research first (techniques and good practices, with an Adopt / Adapt / Avoid section). Evidence:
+   a one-word prompt already costs about 11k-15k input tokens per session in Cursor, agy and
+   opencode, before any work.
+8. **Record tokens per session, for every project that uses chanchi** (owner, 2026-11-28). The
+   Cursor CLI (`--output-format json`, `usage`), agy (`--output-format json`, `usage`) and
+   opencode (`--format json`, `tokens`; `opencode stats --cost`) report token usage (checked
+   locally, 2026-11-28). chanchi must store it with each session in a common shape, and
+   `chanchi recommend` must weigh quality per token: today cost is one tier per model, the same
+   for every effort, so a costly high effort always wins a small quality edge.
+9. **Answer "how effective is model X for task Y"** (owner, 2026-11-28). An agent in a consumer
+   project was asked this and answered that chanchi cannot tell, although it is chanchi's
+   purpose. Find out why (the skill that knows `chanchi recommend` and `chanchi stats --by
+   task-type` loads only while planning; the consumer may not have it linked; or no command
+   answers the question directly) and fix the cause, not only the wording.
 
 ---
 
