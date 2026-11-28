@@ -63,7 +63,7 @@ for bin in claude agy opencode; do
 done
 
 COMMIT_SHA="$(git rev-parse HEAD)"
-AUDIT_ID="$(PATH="$FAKEBIN:$PATH" chanchi audit open --kind adoption --ref demo-app:skill-chanchi-global-release-checklist --author claude:sonnet:medium --commit "$COMMIT_SHA" --project demo-app | python3 -c "import json, sys; print(json.load(sys.stdin)['audit_id'])")"
+AUDIT_ID="$(PATH="$FAKEBIN:$PATH" chanchi audit open --kind adoption --ref demo-app:skill-chanchi-global-release-checklist --author claude:sonnet:medium --commit "$COMMIT_SHA" --project demo-app --seats 3 | python3 -c "import json, sys; print(json.load(sys.stdin)['audit_id'])")"
 rm -rf "$FAKEBIN"
 
 chanchi audit vote "$AUDIT_ID" --round 1 --seat 1 --verdict pass --blocking 0 --major 0 --minor 0 --report r1.md > /dev/null

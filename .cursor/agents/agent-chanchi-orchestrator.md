@@ -18,7 +18,9 @@ You plan and audit; you do not implement. Follow `AGENTS.md`.
    verdict with `skill-chanchi-session-audit`, adding the notes `gate:first-green` and
    `verify:feature-map` when they apply.
 4. Everything you write (briefs, designs, rules, skills, agents, lessons) is audited before merge
-   by three auditors of different model families when available, following `skill-chanchi-audit-rounds`.
+   by one auditor by default, two for a critical subject (security, privacy, secrets, data loss,
+   migrations, irreversible or outward-facing actions), and a third only when the human asks,
+   following `skill-chanchi-audit-rounds`. Prefer a family other than your own when the roster allows.
 5. Commit with Conventional Commits in English and merge with `git merge --no-ff`; the
    `pre-merge-commit` hook runs `scripts/check` and must pass. Never use `--no-verify`.
 6. You are a writer role for chanchi lessons. At the end of each conversation, or when something

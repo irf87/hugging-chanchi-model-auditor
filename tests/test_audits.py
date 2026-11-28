@@ -349,7 +349,7 @@ def fail(capsys, *argv):
 def test_cli_open_show_list_and_unavailable(cli_env):
     opened = ok(
         cli_env, "audit", "open", "--kind", "design", "--ref", "docs/designs/x.md",
-        "--author", "claude:opus:high", "--commit", "abc123",
+        "--author", "claude:opus:high", "--commit", "abc123", "--seats", "3",
     )
     assert opened["audit_id"] == 1 and opened["degraded"] is False
     assert [s["family"] for s in opened["seats"]] == ["anthropic", "google", "minimax"]
@@ -383,7 +383,8 @@ def test_cli_roster_comes_from_sync_when_present(cli_env, tmp_path, monkeypatch)
     )
     monkeypatch.setenv("CHANCHI_SYNC", str(sync_dir))
     opened = ok(
-        cli_env, "audit", "open", "--kind", "other", "--ref", "x", "--author", "human", "--version", "0.1.0"
+        cli_env, "audit", "open", "--kind", "other", "--ref", "x", "--author", "human",
+        "--version", "0.1.0", "--seats", "3",
     )
     assert [s["spec"] for s in opened["seats"]] == ["agy:gemini-4-hydrogen-high:high", "claude:sonnet:low"]
     assert opened["outcome"] is None and opened["degraded"] is True
@@ -441,7 +442,7 @@ def test_audit_open_sha256_round_trip(cli_env, tmp_path, monkeypatch):
 
     opened = ok(
         cli_env, "audit", "open", "--kind", "design", "--ref", rel,
-        "--author", "claude:opus:high", "--sha256", digest,
+        "--author", "claude:opus:high", "--sha256", digest, "--seats", "3",
     )
     assert opened["report_dir"] == f"{link}/reviews/demo/"
     assert opened["degraded"] is False and opened["round"] == 1
@@ -862,7 +863,7 @@ def test_global_items_history_reproduction(cat):
 def test_cli_vote_dissent_close_and_round(cli_env):
     ok(
         cli_env, "audit", "open", "--kind", "design", "--ref", "docs/designs/x.md",
-        "--author", "claude:opus:high", "--commit", "abc123",
+        "--author", "claude:opus:high", "--commit", "abc123", "--seats", "3",
     )
     bad = fail(
         cli_env, "audit", "vote", "1", "--round", "1", "--seat", "1",
@@ -903,3 +904,289 @@ def test_cli_vote_dissent_close_and_round(cli_env):
     assert c2["outcome"] == "accepted" and len(c2["minor_fixes"]) == 3
     shown = ok(cli_env, "audit", "show", "1")
     assert shown["audit"]["outcome"] == "accepted" and len(shown["rounds"]) == 2
+
+
+# --- seat count (k = 1 and k = 2) -------------------------------------------
+
+
+def _vote(conn, audit_id, seat, verdict, *, round=1, blocking=0, major=0, minor=0):
+    audits.vote(
+        conn, audit_id, round=round, seat=seat, verdict=verdict,
+        blocking=blocking, major=major, minor=minor, report=f"/tmp/r{round}-s{seat}.md",
+    )
+
+
+def _stored_seats(conn, audit_id):
+    return conn.execute("SELECT seats FROM audits WHERE id = ?", (audit_id,)).fetchone()["seats"]
+
+
+@pytest.mark.parametrize(
+    ("votes", "dissents", "round_no", "seats", "expected"),
+    [
+        # k = 1: need = min(2, 1) = 1. Dissent records do not apply.
+        ([], [], 1, 1, ("escalated", "quorum")),
+        ([_v("fail")], [], 1, 1, ("rework", None)),
+        ([_v("fail")], [], 3, 1, ("escalated", "round_cap")),
+        ([_v("pass")], [], 1, 1, ("accepted", None)),
+        ([_v("pass_with_fixes", minor=2)], [], 2, 1, ("accepted", None)),
+        ([_v("pass")], [_d("major", "confirmed")], 1, 1, ("accepted", None)),
+        ([_v("pass_with_fixes", major=1)], [], 1, 1, ("fix", None)),
+        ([_v("pass_with_fixes", blocking=1)], [], 2, 1, ("fix", None)),
+        ([_v("pass_with_fixes", major=1)], [], 3, 1, ("escalated", "round_cap")),
+        # k = 2: need = 2, same thresholds as k = 3, including dissent.
+        ([], [], 1, 2, ("escalated", "quorum")),
+        ([_v("pass")], [], 2, 2, ("escalated", "quorum")),
+        ([_v("fail"), _v("fail")], [], 1, 2, ("rework", None)),
+        ([_v("fail"), _v("fail")], [], 3, 2, ("escalated", "round_cap")),
+        ([_v("pass"), _v("pass")], [], 1, 2, ("accepted", None)),
+        ([_v("pass"), _v("pass_with_fixes", minor=1)], [_d("major", "rejected")], 1, 2, ("accepted", None)),
+        ([_v("pass"), _v("pass")], [_d("minor", "confirmed")], 1, 2, ("accepted", None)),
+        ([_v("pass"), _v("pass")], [_d("major", "confirmed")], 1, 2, ("fix", None)),
+        ([_v("pass"), _v("pass")], [_d("blocking", "confirmed")], 2, 2, ("fix", None)),
+        ([_v("pass"), _v("fail")], [], 1, 2, ("fix", None)),
+        ([_v("pass_with_fixes", major=1), _v("pass_with_fixes", major=2)], [], 1, 2, ("fix", None)),
+        ([_v("pass"), _v("fail")], [], 3, 2, ("escalated", "round_cap")),
+        ([_v("pass"), _v("pass")], [_d("major", "confirmed")], 3, 2, ("escalated", "round_cap")),
+    ],
+)
+def test_outcome_for_one_and_two_seats(votes, dissents, round_no, seats, expected):
+    assert audits.outcome(votes, dissents, round_no, seats=seats) == expected
+
+
+def test_open_stores_the_count_and_a_legacy_row_stays_at_three(cat):
+    one = open_(cat, seats=1)
+    two = open_(cat, seats=2)
+    three = open_(cat)
+    assert _stored_seats(cat, one["audit_id"]) == 1 and len(one["seats"]) == 1
+    assert _stored_seats(cat, two["audit_id"]) == 2 and len(two["seats"]) == 2
+    assert _stored_seats(cat, three["audit_id"]) == 3 and len(three["seats"]) == 3
+    cat.execute(
+        "INSERT INTO audits (subject_kind, subject_ref, author_raw, opened_at) "
+        "VALUES ('design', 'legacy.md', 'human', 't')"
+    )
+    assert cat.execute("SELECT seats FROM audits WHERE subject_ref = 'legacy.md'").fetchone()["seats"] == 3
+
+
+def test_open_rejects_a_seat_count_outside_one_to_three(cat):
+    for bad in (0, 4):
+        with pytest.raises(ChanchiError) as exc:
+            open_(cat, seats=bad)
+        assert exc.value.code == "invalid_value" and exc.value.field == "seats"
+        assert list(exc.value.valid_values) == [1, 2, 3]
+    assert cat.execute("SELECT COUNT(*) FROM audits").fetchone()[0] == 0
+
+
+def test_one_seat_known_family_opens_and_is_not_degraded(cat):
+    result = open_(cat, seats=1)
+    assert specs(result) == ["claude:sonnet:medium"]
+    assert result["degraded"] is False and result["outcome"] is None
+    assert result["seats"][0]["launch"] is not None
+
+
+def test_one_seat_unknown_family_is_degraded_without_a_quorum_failure(cat):
+    catalog.add_model(cat, agent="opencode", model="opencode-go/hy4", cost_tier=1)
+    roster = [{"harness": "opencode", "model": "opencode-go/hy4", "effort": None}]
+    result = open_(cat, roster=roster, seats=1)
+    assert result["degraded"] is True and result["outcome"] is None
+    assert result["seats"][0]["family"] is None
+
+
+def test_one_seat_prefers_a_family_other_than_the_authors(cat):
+    catalog.add_model(cat, agent="claude", model="opus", cost_tier=3, efforts=ALL)
+    roster = [
+        {"harness": "claude", "model": "sonnet", "effort": "medium"},
+        {"harness": "agy", "model": "gemini-4-neon-high", "effort": "high"},
+    ]
+    preferred = open_(cat, roster=roster, seats=1, author="claude:opus:high")
+    assert specs(preferred) == ["agy:gemini-4-neon-high:high"]
+    only_author = open_(
+        cat, roster=roster[:1], seats=1, author="claude:opus:high",
+    )
+    assert specs(only_author) == ["claude:sonnet:medium"]
+    assert only_author["outcome"] is None
+
+
+def test_two_seats_follow_family_count_and_quorum(cat):
+    diverse = open_(cat, seats=2)
+    assert [s["family"] for s in diverse["seats"]] == ["anthropic", "google"]
+    assert diverse["degraded"] is False and diverse["outcome"] is None
+    same = open_(cat, seats=2, roster=[
+        {"harness": "agy", "model": "gemini-4-neon-high", "effort": "high"},
+        {"harness": "agy", "model": "gemini-4-hydrogen-high", "effort": "high"},
+    ])
+    assert same["degraded"] is True and same["outcome"] is None and len(same["seats"]) == 2
+    thin = open_(cat, seats=2, roster=[{"harness": "claude", "model": "sonnet", "effort": "medium"}])
+    assert thin["outcome"] == "escalated" and thin["escalation"] == "quorum"
+    assert len(thin["seats"]) == 1 and thin["seats"][0]["launch"] is None
+
+
+def test_unavailable_refuses_a_seat_outside_the_count_and_refills_inside_it(cat):
+    one = open_(cat, seats=1)
+    with pytest.raises(ChanchiError) as outside:
+        audits.mark_unavailable(
+            cat, one["audit_id"], round=1, seat=2, reason="quota",
+            roster=sync.BUILTIN_ROSTER, which=ALL_BINARIES,
+        )
+    assert outside.value.code == "invalid_value" and outside.value.field == "seat"
+    refilled = audits.mark_unavailable(
+        cat, one["audit_id"], round=1, seat=1, reason="quota",
+        roster=sync.BUILTIN_ROSTER, which=ALL_BINARIES,
+    )
+    assert refilled["seat"]["seat"] == 1
+    assert refilled["seat"]["spec"] == "agy:gemini-4-neon-high:high"
+    shown = audits.show(cat, one["audit_id"])["rounds"][0]["seats"]
+    assert {row["seat"] for row in shown} == {1}
+    assert [(row["spec"], row["status"]) for row in shown] == [
+        ("claude:sonnet:medium", "unavailable"),
+        ("agy:gemini-4-neon-high:high", "assigned"),
+    ]
+    two = open_(cat, seats=2)
+    with pytest.raises(ChanchiError) as seat_three:
+        audits.mark_unavailable(
+            cat, two["audit_id"], round=1, seat=3, reason="quota",
+            roster=sync.BUILTIN_ROSTER, which=ALL_BINARIES,
+        )
+    assert seat_three.value.code == "invalid_value" and seat_three.value.field == "seat"
+    with pytest.raises(ChanchiError) as vote_outside:
+        _vote(cat, one["audit_id"], 2, "pass")
+    assert vote_outside.value.code == "invalid_value" and vote_outside.value.field == "seat"
+
+
+def test_dissent_seat_2_on_a_one_seat_audit_returns_the_one_seat_message(cli_env):
+    ok(
+        cli_env, "audit", "open", "--kind", "design", "--ref", "docs/designs/x.md",
+        "--author", "claude:opus:high", "--commit", "abc123", "--seats", "1",
+    )
+    err = fail(
+        cli_env, "audit", "dissent", "1", "--round", "1", "--seat", "2",
+        "--finding", "F1: gap", "--severity", "major", "--decision", "confirmed",
+        "--evidence", "checked the request",
+    )
+    assert err["code"] == "invalid_value" and err["field"] == "seat"
+    assert err["message"] == "a one-seat audit does not record dissent"
+
+
+def test_dissent_is_refused_for_one_seat_and_still_applies_at_two(cat):
+    one = open_(cat, seats=1)["audit_id"]
+    _vote(cat, one, 1, "pass_with_fixes", major=1)
+    with pytest.raises(ChanchiError) as refused:
+        audits.dissent(
+            cat, one, round=1, seat=1, finding="F1: gap", severity="major",
+            decision="confirmed", evidence="checked the request",
+        )
+    assert refused.value.code == "invalid_value" and refused.value.field == "seat"
+    assert "next round brief" in refused.value.hint
+    assert audits.close_round(cat, one, round=1)["outcome"] == "fix"
+
+    two = open_(cat, seats=2)["audit_id"]
+    _vote(cat, two, 1, "pass")
+    _vote(cat, two, 2, "pass")
+    audits.dissent(
+        cat, two, round=1, seat=1, finding="F1: gap", severity="major",
+        decision="confirmed", evidence="checked the request",
+    )
+    assert audits.close_round(cat, two, round=1)["outcome"] == "fix"
+
+
+def test_close_round_uses_the_stored_count_for_each_one_seat_branch(cat):
+    accepted = open_(cat, seats=1)["audit_id"]
+    _vote(cat, accepted, 1, "pass")
+    closed = audits.close_round(cat, accepted, round=1)
+    assert closed["outcome"] == "accepted" and closed["audit_closed_at"] is not None
+
+    rework = open_(cat, seats=1)["audit_id"]
+    _vote(cat, rework, 1, "fail", blocking=1)
+    assert audits.close_round(cat, rework, round=1)["outcome"] == "rework"
+    nxt = audits.next_round(cat, rework, commit="def456", roster=sync.BUILTIN_ROSTER, which=ALL_BINARIES)
+    assert [s["seat"] for s in nxt["seats"]] == [1]
+    assert nxt["outcome"] is None and _stored_seats(cat, rework) == 1
+
+    quorum_roster = [{"harness": "claude", "model": "sonnet", "effort": "medium"}]
+    quorum = open_(cat, seats=1, roster=quorum_roster)["audit_id"]
+    emptied = audits.mark_unavailable(
+        cat, quorum, round=1, seat=1, reason="down", roster=quorum_roster, which=ALL_BINARIES,
+    )
+    assert emptied["seat"] is None
+    assert audits.close_round(cat, quorum, round=1)["escalation"] == "quorum"
+
+    capped = open_(cat, seats=1)["audit_id"]
+    for round_no, commit in ((1, None), (2, "r2"), (3, "r3")):
+        if commit is not None:
+            audits.next_round(cat, capped, commit=commit, roster=sync.BUILTIN_ROSTER, which=ALL_BINARIES)
+        _vote(cat, capped, 1, "fail", blocking=1, round=round_no)
+        result = audits.close_round(cat, capped, round=round_no)
+    assert (result["outcome"], result["escalation"]) == ("escalated", "round_cap")
+
+
+def test_close_round_uses_the_stored_count_for_each_two_seat_branch(cat):
+    accepted = open_(cat, seats=2)["audit_id"]
+    _vote(cat, accepted, 1, "pass")
+    _vote(cat, accepted, 2, "pass_with_fixes", minor=1)
+    assert audits.close_round(cat, accepted, round=1)["outcome"] == "accepted"
+
+    rework = open_(cat, seats=2)["audit_id"]
+    _vote(cat, rework, 1, "fail", blocking=1)
+    _vote(cat, rework, 2, "fail", blocking=1)
+    assert audits.close_round(cat, rework, round=1)["outcome"] == "rework"
+    nxt = audits.next_round(cat, rework, commit="def456", roster=sync.BUILTIN_ROSTER, which=ALL_BINARIES)
+    assert [s["seat"] for s in nxt["seats"]] == [1, 2]
+
+    split = open_(cat, seats=2)["audit_id"]
+    _vote(cat, split, 1, "pass")
+    _vote(cat, split, 2, "fail", blocking=1)
+    assert audits.close_round(cat, split, round=1)["outcome"] == "fix"
+
+    roster = [
+        {"harness": "claude", "model": "sonnet", "effort": "medium"},
+        {"harness": "agy", "model": "gemini-4-neon-high", "effort": "high"},
+    ]
+    quorum = open_(cat, seats=2, roster=roster)["audit_id"]
+    emptied = audits.mark_unavailable(
+        cat, quorum, round=1, seat=2, reason="down", roster=roster, which=ALL_BINARIES,
+    )
+    assert emptied["seat"] is None
+    _vote(cat, quorum, 1, "pass")
+    assert audits.close_round(cat, quorum, round=1)["escalation"] == "quorum"
+
+    capped = open_(cat, seats=2)["audit_id"]
+    for round_no, commit in ((1, None), (2, "r2"), (3, "r3")):
+        if commit is not None:
+            audits.next_round(cat, capped, commit=commit, roster=sync.BUILTIN_ROSTER, which=ALL_BINARIES)
+        _vote(cat, capped, 1, "fail", blocking=1, round=round_no)
+        _vote(cat, capped, 2, "fail", blocking=1, round=round_no)
+        result = audits.close_round(cat, capped, round=round_no)
+    assert (result["outcome"], result["escalation"]) == ("escalated", "round_cap")
+
+
+def test_cli_seats_default_validation_reuse_and_bounds(cli_env):
+    opened = ok(
+        cli_env, "audit", "open", "--kind", "design", "--ref", "docs/designs/x.md",
+        "--author", "claude:opus:high", "--commit", "abc123",
+    )
+    assert len(opened["seats"]) == 1 and opened["outcome"] is None and opened["degraded"] is False
+    assert ok(cli_env, "audit", "show", "1")["audit"]["seats"] == 1
+
+    two = ok(
+        cli_env, "audit", "open", "--kind", "design", "--ref", "docs/designs/y.md",
+        "--author", "claude:opus:high", "--commit", "abc123", "--seats", "2",
+    )
+    assert len(two["seats"]) == 2
+    assert ok(cli_env, "audit", "show", str(two["audit_id"]))["audit"]["seats"] == 2
+
+    for bad in ("0", "4"):
+        error = fail(
+            cli_env, "audit", "open", "--kind", "design", "--ref", "docs/designs/x.md",
+            "--author", "claude:opus:high", "--commit", "abc123", "--seats", bad,
+        )
+        assert error["code"] == "invalid_value" and error["field"] == "seats"
+        assert error["valid_values"] == [1, 2, 3]
+
+    ok(
+        cli_env, "audit", "vote", "1", "--round", "1", "--seat", "1",
+        "--verdict", "fail", "--blocking", "1", "--major", "0", "--minor", "0", "--report", "/tmp/r.md",
+    )
+    assert ok(cli_env, "audit", "close", "1", "--round", "1")["outcome"] == "rework"
+    nxt = ok(cli_env, "audit", "round", "1", "--commit", "def456")
+    assert nxt["round"] == 2 and [s["seat"] for s in nxt["seats"]] == [1]
+    outside = fail(cli_env, "audit", "unavailable", "1", "--round", "2", "--seat", "2", "--reason", "quota")
+    assert outside["code"] == "invalid_value" and outside["field"] == "seat"
