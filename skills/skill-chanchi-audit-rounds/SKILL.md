@@ -5,7 +5,7 @@ description: Use when running redundant audits (one auditor by default, two for 
 
 # chanchi — audit rounds
 
-Everything the orchestrator writes (designs, briefs, rules, skills, agents, lessons) is audited before merge, and from later phases so are global item versions (`item`), adoption decisions (`adoption`), and replication plans (`replication`). You coordinate up to three rounds of `agent-chanchi-auditor` and never judge your own work. Seat one auditor by default, two for a critical subject, and a third only when the human asks.
+Audits apply to medium changes (one seat) and critical changes (two seats); low changes are not audited. From later phases so are global item versions (`item`), adoption decisions (`adoption`), and replication plans (`replication`). You coordinate up to three rounds of `agent-chanchi-auditor` and never judge your own work. A third seat only when the human asks.
 
 All `chanchi` commands print JSON. Errors carry `field`, `valid_values`, and `hint`.
 

@@ -199,6 +199,9 @@ second scheme:
 
 Revision (2026-11-27): one auditor by default, two for a critical subject, three only when the
 human asks. See `docs/designs/audit-seat-count.brief.md`.
+Revision (2026-11-28): the process scales with risk. Low changes are not audited; medium uses
+one seat; critical uses two, and a third only when the human asks. The orchestrator picks the
+tier, states it in the brief and the merge commit, and picks the higher tier when in doubt.
 
 ### Concepts
 
