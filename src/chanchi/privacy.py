@@ -148,7 +148,8 @@ def _registered_locator_dirs(conn: sqlite3.Connection) -> set[Path]:
     rows = conn.execute(
         "SELECT l.value AS value FROM project_locators l "
         "JOIN projects p ON p.id = l.project_id "
-        "WHERE l.kind = 'path' AND p.registered_at IS NOT NULL"
+        "WHERE l.kind = 'path' AND p.registered_at IS NOT NULL "
+        "AND EXISTS (SELECT 1 FROM project_items i WHERE i.project_id = p.id)"
     )
     for row in rows:
         try:
@@ -166,7 +167,8 @@ def _reference_corpus(
     """Items from direct `external-references` symlinks on the main worktree.
 
     Read-only. A dangling link, a link to a file, the repository under test, and a
-    target already named by a registered path locator are skipped. Nothing is written.
+    target of a registered project that has at least one project_items row are skipped.
+    Nothing is written.
     """
     if here is None:
         return set(), []

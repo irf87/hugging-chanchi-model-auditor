@@ -822,6 +822,24 @@ def test_privacy_check_counts_a_registered_reference_once(tmp_path, conn, db_env
     _no_secret(json.dumps(error), PHRASE, REF_ITEM, str(root))
 
 
+def test_privacy_check_scans_registered_reference_with_no_items(
+    tmp_path, conn, db_env, monkeypatch, capsys
+):
+    """A registered project with no project_items rows is still read from the link."""
+    root = _reference_root(tmp_path, REF_NAME, PHRASE, REF_ITEM)
+    projects.register(conn, root)
+    assert conn.execute("SELECT COUNT(*) FROM project_items").fetchone()[0] == 0
+    before_db = db_env.read_bytes()
+    repo = _tree(tmp_path, monkeypatch)
+    _link_reference(repo, REF_NAME, root)
+    _stage(repo, "docs/quote.md", f"The notes live at {REF_ITEM} in the fixture.\n{PHRASE}\n")
+    error = _fail(capsys, "privacy", "check", "--staged")
+    assert error["details"]["counts"]["item_path"] == 1
+    assert error["details"]["counts"]["fingerprint"] == 1
+    assert db_env.read_bytes() == before_db
+    _no_secret(json.dumps(error), PHRASE, REF_ITEM, str(root))
+
+
 def test_privacy_check_staged_section_mismatch_is_not_silent(tmp_path, conn, monkeypatch, capsys):
     """An extra patch section must not turn a staged hit into a clean result."""
     _consumer(tmp_path, conn, "synthetic-consumer-one", PHRASE)
