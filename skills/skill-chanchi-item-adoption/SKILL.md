@@ -61,7 +61,7 @@ wait for a go-ahead for this project. Without it, stop here.
 a. Apply the approved change in a git worktree of the project, created outside the project's
    folder, on a new branch, touching only the files the proposal names, and commit it there.
    Keep and deprecate change no file: skip this step.
-b. Audit it with three auditors (`skill-chanchi-audit-rounds`):
+b. Audit it with the seat count from `skill-chanchi-audit-rounds`:
    `chanchi audit open --kind adoption --ref <project slug>:<global item> --commit <sha> --author <agent:model[:effort]> --project <project slug>`,
    where `<sha>` is the branch commit, or the project's current `HEAD` for keep and deprecate.
    The brief gives the project path, the proposal file and the diff, and asks the auditors to

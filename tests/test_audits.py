@@ -1052,6 +1052,20 @@ def test_unavailable_refuses_a_seat_outside_the_count_and_refills_inside_it(cat)
     assert vote_outside.value.code == "invalid_value" and vote_outside.value.field == "seat"
 
 
+def test_dissent_seat_2_on_a_one_seat_audit_returns_the_one_seat_message(cli_env):
+    ok(
+        cli_env, "audit", "open", "--kind", "design", "--ref", "docs/designs/x.md",
+        "--author", "claude:opus:high", "--commit", "abc123", "--seats", "1",
+    )
+    err = fail(
+        cli_env, "audit", "dissent", "1", "--round", "1", "--seat", "2",
+        "--finding", "F1: gap", "--severity", "major", "--decision", "confirmed",
+        "--evidence", "checked the request",
+    )
+    assert err["code"] == "invalid_value" and err["field"] == "seat"
+    assert err["message"] == "a one-seat audit does not record dissent"
+
+
 def test_dissent_is_refused_for_one_seat_and_still_applies_at_two(cat):
     one = open_(cat, seats=1)["audit_id"]
     _vote(cat, one, 1, "pass_with_fixes", major=1)

@@ -769,7 +769,6 @@ def dissent(
     Dissent records apply only when the audit has at least two seats.
     """
     audit = _audit_row(conn, audit_id)
-    taxonomy.validate_choice("seat", seat, _seat_numbers(int(audit["seats"])))
     if int(audit["seats"]) < 2:
         raise ChanchiError(
             "invalid_value",
@@ -777,6 +776,7 @@ def dissent(
             field="seat",
             hint="fix or reject each finding in the next round brief",
         )
+    taxonomy.validate_choice("seat", seat, _seat_numbers(int(audit["seats"])))
     taxonomy.validate_choice("severity", severity, taxonomy.AUDIT_SEVERITIES)
     taxonomy.validate_choice("decision", decision, taxonomy.DISSENT_DECISIONS)
     finding = _text("finding", finding)

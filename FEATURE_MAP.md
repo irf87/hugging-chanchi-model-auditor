@@ -516,11 +516,11 @@ Covered by: tests/test_sync.py, tests/test_cli.py
     chanchi items check
     chanchi items list
     HOME="$scratch_home" OPENCODE_CONFIG_DIR= XDG_CONFIG_HOME= chanchi items mirror   # drafts: nothing written
-    chanchi audit open --kind item --ref skill-chanchi-global-demo --author claude:opus:unknown --version 0.1.0
+    chanchi audit open --kind item --ref skill-chanchi-global-demo --author claude:opus:unknown --version 0.1.0 --seats 3
     chanchi audit vote 1 --round 1 --seat 1 --verdict pass --blocking 0 --major 0 --minor 0 --report fixture   # seats 2 and 3 too
     chanchi audit close 1 --round 1
     chanchi items publish skill-chanchi-global-demo --audit 1
-    chanchi audit open --kind item --ref agent-chanchi-global-demo --author claude:opus:unknown --version 0.1.0
+    chanchi audit open --kind item --ref agent-chanchi-global-demo --author claude:opus:unknown --version 0.1.0 --seats 3
     chanchi audit vote 2 --round 1 --seat 1 --verdict pass --blocking 0 --major 0 --minor 0 --report fixture   # seats 2 and 3 too
     chanchi audit close 2 --round 1
     chanchi items publish agent-chanchi-global-demo --audit 2
@@ -563,7 +563,7 @@ Covered by: tests/test_sync.py, tests/test_cli.py
     chanchi items scan --project alpha-repo
     chanchi items check                                 # fails: project_item_collision
     chanchi items inbox --project alpha-repo
-    chanchi audit open --kind adoption --ref alpha-repo:agent-chanchi-global-demo --project alpha-repo --author claude:opus:unknown --commit abc1234
+    chanchi audit open --kind adoption --ref alpha-repo:agent-chanchi-global-demo --project alpha-repo --author claude:opus:unknown --commit abc1234 --seats 3
     chanchi audit vote 3 --round 1 --seat 1 --verdict pass --blocking 0 --major 0 --minor 0 --report fixture   # seats 2 and 3 too
     chanchi audit close 3 --round 1
     chanchi items decide agent-chanchi-global-demo --decision adopt --version 0.1.0 --reason "covered by global" --audit 3 --project alpha-repo

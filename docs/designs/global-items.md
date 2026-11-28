@@ -197,6 +197,9 @@ second scheme:
 
 ## Redundant audits (cross-cutting)
 
+Revision (2026-11-27): one auditor by default, two for a critical subject, three only when the
+human asks. See `docs/designs/audit-seat-count.brief.md`.
+
 ### Concepts
 
 - An **audit** examines one **subject**, identified by a kind (`design`, `item`, `adoption`,
