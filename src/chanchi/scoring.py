@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from chanchi import catalog, hfsignals, record
 from chanchi import taxonomy as tx
 from chanchi.errors import ChanchiError
-from chanchi.modelspec import format_spec
+from chanchi.modelspec import format_spec, parse as parse_spec
 from chanchi.timeutil import parse as parse_ts
 
 EXECUTOR_GROUPINGS = {
@@ -181,9 +181,23 @@ def summarize(records: list[dict], prior: float) -> dict:
     }
 
 
-def _executor_stats(conn, by, project_id, since) -> list[dict]:
+def _matches_spec(record: dict, spec) -> bool:
+    """Exact agent and model; effort matches only when the spec includes one."""
+    if record["agent"] != spec.agent or record["model"] != spec.model:
+        return False
+    return spec.effort is None or record["effort"] == spec.effort
+
+
+def _executor_stats(conn, by, project_id, since, spec=None, task_type=None) -> list[dict]:
     tx.validate_choice("by", by, EXECUTOR_GROUPINGS)
+    parsed = parse_spec(spec, field="spec") if spec is not None else None
+    if task_type is not None:
+        catalog.require_task_type(conn, task_type)
     records = executor_records(conn, project_id=project_id, since=since)
+    if parsed is not None:
+        records = [r for r in records if _matches_spec(r, parsed)]
+    if task_type is not None:
+        records = [r for r in records if r["task_type"] == task_type]
     if by == "dimension":
         return _dimension_stats(records)
     keys = EXECUTOR_GROUPINGS[by]
@@ -383,10 +397,19 @@ def stats(
     by: str = "model",
     project_id: int | None = None,
     since: str | None = None,
+    spec: str | None = None,
+    task_type: str | None = None,
 ) -> dict:
     tx.validate_choice("role", role, STATS_ROLES)
+    if (spec is not None or task_type is not None) and role != "executor":
+        raise ChanchiError(
+            "invalid_value",
+            "--spec and --task-type filter executor ratings only",
+            field="role",
+            hint="pass --role executor, or omit --spec and --task-type",
+        )
     if role == "executor":
-        rows = _executor_stats(conn, by, project_id, since)
+        rows = _executor_stats(conn, by, project_id, since, spec=spec, task_type=task_type)
     elif role == "planner":
         rows = _planner_stats(conn, by, project_id, since)
     else:

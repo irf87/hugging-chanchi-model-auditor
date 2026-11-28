@@ -47,7 +47,7 @@ This creates `.agents/skills/skill-chanchi-*` (read by opencode, agy and Cursor)
 for projects that still use the old names; `--global --no-compat` removes them once those projects
 are updated.
 
-- `skill-chanchi-model-selection` — used while planning: asks `chanchi recommend` for each session.
+- `skill-chanchi-model-selection` — used while planning and to look up a model's rating: asks `chanchi recommend` for each session.
 - `skill-chanchi-session-audit` — used while orchestrating: records sessions, incidents and verdicts.
 - `skill-chanchi-lessons` — used by writer roles at the end of a conversation, and in maintenance
   conversations that review lessons.

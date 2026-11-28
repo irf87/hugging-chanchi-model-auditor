@@ -1,6 +1,6 @@
 ---
 name: skill-chanchi-model-selection
-description: Use when planning an OpenSpec change or any multi-session work and you must assign an agent, model and effort to each executor session. Queries the local chanchi rating for the best-value model per task type and complexity, and opens the change record.
+description: Use when planning an OpenSpec change or any multi-session work and you must assign an agent, model and effort to each executor session. Use when asking how effective is model X for task type Y or which model does best at Y, outside planning. Queries the local chanchi rating for the best-value model per task type and complexity, and opens the change record.
 ---
 
 # chanchi — model selection
@@ -11,6 +11,12 @@ evidence, you choose, and your choice becomes future data.
 
 All commands print JSON. On failure they print `{"ok": false, "error": {...}}` to stderr with
 `field`, `valid_values` and `hint` — read them and correct the call instead of guessing.
+
+## Look up a rating
+
+No change is opened. Ratings come from every project. Use
+`chanchi stats --by task-type --spec <agent:model[:effort]> --task-type <type>`,
+or `chanchi recommend` with one spec in `--available`.
 
 ## Before you start
 

@@ -258,7 +258,15 @@ def cmd_stats(args):
     since = since_to_iso(args.since) if args.since else None
     with _conn() as conn:
         project_id = projects.resolve_project(conn, args.project)["id"] if args.project else None
-        return scoring.stats(conn, role=args.role, by=args.by, project_id=project_id, since=since)
+        return scoring.stats(
+            conn,
+            role=args.role,
+            by=args.by,
+            project_id=project_id,
+            since=since,
+            spec=args.spec,
+            task_type=args.task_type,
+        )
 
 
 def cmd_show(args):
@@ -712,9 +720,15 @@ def build_parser() -> argparse.ArgumentParser:
             dest="command", required=True, metavar="<subcommand>"
         )
 
-    def leaf(subparsers, name: str, handler, help_text: str, parents=(), project: bool = True):
+    def leaf(subparsers, name: str, handler, help_text: str, parents=(), project: bool = True, project_help: str | None = None):
+        if project_help is not None:
+            base = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+            base.add_argument("--format", choices=FORMATS, default="json", help="output format (default: json)")
+            base.add_argument("--project", default=None, help=project_help)
+        else:
+            base = common if project else fmt_only
         p = subparsers.add_parser(
-            name, parents=[common if project else fmt_only, *parents], help=help_text, description=help_text
+            name, parents=[base, *parents], help=help_text, description=help_text
         )
         p.set_defaults(handler=handler)
         return p
@@ -834,14 +848,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("id", type=_int("id"))
     p.add_argument("--reason", required=True)
 
-    p = leaf(top, "recommend", cmd_recommend, "recommend a model for a task type and complexity")
+    p = leaf(
+        top, "recommend", cmd_recommend, "recommend a model for a task type and complexity",
+        project_help="ignored; ratings come from every project",
+    )
     p.add_argument("--task-type", required=True)
     p.add_argument("--complexity", required=True)
     p.add_argument("--available", required=True, help="comma list of agent:model[:effort]")
     p.add_argument("--require", help="comma list of required capabilities, e.g. vision")
 
-    p = leaf(top, "stats", cmd_stats, "aggregate scores")
+    p = leaf(
+        top, "stats", cmd_stats, "aggregate scores",
+        project_help="project slug; omit it to cover every project",
+    )
     p.add_argument("--role", default="executor", help="executor | planner | human")
+    p.add_argument(
+        "--spec",
+        help="agent:model[:effort]; without an effort, every effort of that model (executor only)",
+    )
+    p.add_argument("--task-type", help="task-type code from the taxonomy (executor only)")
     p.add_argument(
         "--by",
         default="model",

@@ -77,6 +77,43 @@ def test_models_and_taxonomy(ready):
     assert added["task_type"]["code"] == "mobile-native"
 
 
+def test_stats_and_recommend_rating_lookup(ready):
+    capsys = ready
+    code, stats_help, _ = run(capsys, "stats", "--help")
+    assert code == 0
+    assert "omit it to cover every project" in stats_help
+    assert "--spec" in stats_help and "--task-type" in stats_help
+    code, recommend_help, _ = run(capsys, "recommend", "--help")
+    assert code == 0 and "ratings come from every project" in recommend_help
+    ok(capsys, "change", "open", "lookup", "--kind", "adhoc", "--planner", "claude:opus:high")
+    ok(
+        capsys, "session", "start", "lookup", "S1", "--executor", "agy:gemini-3.8-flash-high:high",
+        "--task-type", "docs", "--complexity", "low", "--tasks", "1",
+    )
+    ok(capsys, "session", "report", "lookup", "S1", "--status", "COMPLETE")
+    ok(capsys, "session", "audit", "lookup", "S1", "--verdict", "accepted")
+    ok(
+        capsys, "session", "start", "lookup", "S2", "--executor", "claude:opus:high",
+        "--task-type", "docs", "--complexity", "low", "--tasks", "1",
+    )
+    ok(capsys, "session", "report", "lookup", "S2", "--status", "COMPLETE")
+    ok(capsys, "session", "audit", "lookup", "S2", "--verdict", "accepted")
+    rows = ok(
+        capsys, "stats", "--by", "task-type", "--spec", "agy:gemini-3.8-flash-high", "--task-type", "docs",
+    )["rows"]
+    assert [row["spec"] for row in rows] == ["agy:gemini-3.8-flash-high:high"]
+    assert rows[0]["task_type"] == "docs"
+    assert fail(capsys, "stats", "--task-type", "nope")["field"] == "task_type"
+    assert fail(capsys, "stats", "--role", "planner", "--spec", "claude:opus:high")["field"] == "role"
+    shared = [
+        "--task-type", "docs", "--complexity", "low", "--available", "agy:gemini-3.8-flash-high:high",
+    ]
+    without = ok(capsys, "recommend", *shared)
+    with_project = ok(capsys, "recommend", "--project", "demo-app", *shared)
+    assert with_project["recommendation"] == without["recommendation"]
+    assert with_project["candidates"] == without["candidates"]
+
+
 def test_validation_error_envelope(ready):
     error = fail(ready, "models", "add", "--agent", "claude", "--model", "x", "--cost", "9")
     assert error["field"] == "cost" and error["valid_values"] == [1, 2, 3]
