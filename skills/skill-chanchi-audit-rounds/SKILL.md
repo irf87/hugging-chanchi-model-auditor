@@ -16,11 +16,14 @@ All `chanchi` commands print JSON. Errors carry `field`, `valid_values`, and `hi
 2. **Open the audit and seat three auditors:**
    `chanchi audit open --kind design --ref docs/designs/<topic>.md --author <agent:model[:effort]> --commit <sha>`
    Use `--version <x.y.z>` for an item, `--kind other` for plans or miscellaneous subjects, and optional `--change <ref>` / `--project <slug>`.
+   For a document derived from a user's projects, the subject lives under `SYNC/`: open it with
+   `--ref <path under SYNC> --sha256 <hex>` (no commit), and its reports default to the `report_dir`
+   the command prints (`SYNC/reviews/<topic>/`).
    - `chanchi` fills three seats from `SYNC/config/auditors.toml` (or the built-in roster), preferring distinct known model families.
    - Check `degraded` (`true` when fewer than three distinct known families sit; unknown families fail closed — fix with `chanchi models set <agent:model> --family <name>`) and `skipped` (register missing models with `chanchi models add --agent <harness> --model <model> --cost <1-3>`).
    - If fewer than two seats can be filled, round 1 closes immediately as `escalated` (`quorum`); stop and hand the escalation to the human.
 
-3. **Launch each seat independently.** `chanchi` never launches harnesses. For each seat, run its `launch` command in its own conversation, replacing `<prompt>` with the brief and that seat's private report path, and `<report-dir>` (where present; opencode has no `--add-dir`) with that seat's private report folder; a placeholder left unreplaced is an error. Keep all reports in their private scratch paths and move them into `docs/designs/reviews/<topic>/` (or the subject's review folder) **only after every active seat has voted**, so no auditor can read another's report.
+3. **Launch each seat independently.** `chanchi` never launches harnesses. For each seat, run its `launch` command in its own conversation, replacing `<prompt>` with the brief and that seat's private report path, and `<report-dir>` (where present; opencode has no `--add-dir`) with that seat's private report folder; a placeholder left unreplaced is an error. Keep all reports in their private scratch paths and move them into the subject's review folder (`docs/designs/reviews/<topic>/`, or the `report_dir` of a hash audit) **only after every active seat has voted**, so no auditor can read another's report.
 
 4. **Replace an unavailable auditor.** If a seat's harness fails to run, record the failure and paste its error:
    `chanchi audit unavailable <audit-id> --round <n> --seat <1-3> --reason "<error>"`
@@ -51,6 +54,7 @@ All `chanchi` commands print JSON. Errors carry `field`, `valid_values`, and `hi
    - **`escalated`**: stop. Give the human the disagreement/escalation report to decide.
    - **`fix` or `rework`** (round < 3): apply the fixes or rework, commit, and open the next round with the new commit or version so the same seats re-check their findings:
      `chanchi audit round <audit-id> --commit <next-sha>`
+     A hash subject that changes needs a new round with `chanchi audit round <id> --sha256 <new hex>`.
 
 ## Inspect
 

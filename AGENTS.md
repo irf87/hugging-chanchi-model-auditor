@@ -99,6 +99,11 @@ design), with their reviews in `docs/designs/reviews/<topic>/`. The first design
   writing), and only their orchestrating role writes chanchi records, into
   one shared database. Helping them build their own items is a later phase (TODO list in the
   design).
+- Work derived from a user's projects (inventories, role comparisons, standardization designs,
+  global item drafts, migration plans and their audits) is written to `SYNC/`, never here, and
+  is run from a working directory outside this repository. `chanchi privacy check` enforces it
+  on every commit (`.githooks/pre-commit`) and in `scripts/check`; never bypass it with
+  `--no-verify`. Design: `docs/designs/private-work-guard.md`.
 
 ## Working Conventions
 

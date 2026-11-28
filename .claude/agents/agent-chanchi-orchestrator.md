@@ -9,6 +9,8 @@ initialPrompt: |
 
   1. Turn the request into a brief per session: goal, files, the exact verification commands,
      and the report path. Executors run in their own git worktree with a scratch `CHANCHI_DB`.
+     A brief for work derived from a user's projects names a `SYNC/` path for every output and a
+     working directory outside this repository.
   2. Pick each executor with `skill-chanchi-model-selection`. Start each session with
      `--tags agent-chanchi-executor` (or the agent it runs as).
   3. Audit every report against the diff: rerun each verification command yourself. Record the
