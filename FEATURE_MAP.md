@@ -368,6 +368,13 @@ Covered by: tests/test_lessons.py, tests/test_cli_integration.py
     # the item form (needs SYNC and an item in it; see the `items` entry for the fixture):
     chanchi audit open --kind item --ref skill-chanchi-global-demo --author claude:opus:unknown --version 0.1.0
     chanchi audit round <id> --version 0.1.0
+    # a document that lives only under SYNC (no repository commit). `<topic>` is `example`
+    # because the file is `example.brief.md` (the `.brief` before `.md` is dropped):
+    mkdir -p "$CHANCHI_SYNC/ITEMS/skills"
+    printf 'draft\n' > "$CHANCHI_SYNC/ITEMS/skills/example.brief.md"
+    chanchi audit open --kind design --ref ITEMS/skills/example.brief.md --author claude:opus:high --sha256 "$(shasum -a 256 "$CHANCHI_SYNC/ITEMS/skills/example.brief.md" | awk '{print $1}')"
+    chanchi audit unavailable <id> --round 1 --seat 2 --reason "quota exceeded"
+    chanchi audit round <id> --sha256 "<new hex after the file changes>"
 
 ### Evidence
 `audit open` prints `audit_id` `1`, `round` `1`, `degraded` and a `seats` list of three entries
@@ -385,12 +392,19 @@ confirmed lone minors); `audit round` opens round `2` with the same seats when s
 outcome) and round 2; `audit list` shows the audit with its round count and last outcome. The roster
 is `SYNC/config/auditors.toml` when it exists, else the built-in one. An `item` audit takes
 `--version` (never `--commit`) and records each round's `subject_at` as `<version>@<content hash>`,
-computed from the item in `SYNC/ITEMS`; `audit show` prints it.
+computed from the item in `SYNC/ITEMS`; `audit show` prints it. `audit open --sha256` prints
+`report_dir` (`<sync>/reviews/<topic>/`) and stores `subject_at` as `sha256:<hex>`. `<topic>` is the
+directory immediately after `reviews/` when `--ref` matches `reviews/<topic>/...`; otherwise it is the
+filename stem, and a name ending in `.brief.md` drops `.brief`. Each seat `launch` puts `sha256:<hex>`
+and the ref ahead of the `<prompt>` placeholder. Where the harness has `--add-dir`, the line passes
+`<report-dir>` and the SYNC root (`opencode` has no `--add-dir`; the prompt still names the file).
+`audit unavailable` on that audit refills a seat with the same prompt and SYNC directory. `audit round
+--sha256` re-hashes the same file and stores the new `sha256:<hex>`.
 Covered by: tests/test_audits.py, tests/test_harnesses.py, tests/test_sync.py, tests/test_items_global.py
 
 ### Gotchas
 - `chanchi` never launches a harness: `launch` is a line the orchestrator runs, one conversation per seat.
-- Each `launch` line carries its harness's permission flags and a `<report-dir>` placeholder (where present) to replace with the seat's private report folder.
+- Each `launch` line carries its harness's permission flags and a `<report-dir>` placeholder (where present) to replace with the seat's private report folder. A `--sha256` seat also gets an `--add-dir` for the SYNC root (`opencode` ignores it) and the document's `sha256:<hex>` and ref in the prompt, ahead of `<prompt>`.
 - A model with `family: null` never counts as a distinct family; the seat carries the hint
   `chanchi models set <agent:model> --family <name>`.
 - `--change <ref>` needs a project: pass `--project <slug>` or run inside a project that has recorded
@@ -403,7 +417,16 @@ Covered by: tests/test_audits.py, tests/test_harnesses.py, tests/test_sync.py, t
 - `audit open --kind item` and `audit round` on an item audit need `SYNC` (`missing_prerequisite`, hint
   `chanchi sync init`), an existing global item as `--ref` and that item's current version
   (`invalid_value`, `field` `ref` or `version`); `--commit` on an item audit is `invalid_value`.
-  Every other kind works without `SYNC`.
+  Every other kind works without `SYNC`, except `--sha256`, which always needs `SYNC`.
+- `--sha256`, `--commit` and `--version` are mutually exclusive (`invalid_value`). `--sha256` with
+  `--kind item` or `--kind adoption` is `invalid_value` (`field` `sha256`).
+- `--ref` with `--sha256` must be a relative path to a regular file under SYNC. An absolute path, a
+  `..` segment, a symlink inside SYNC, a path that resolves outside SYNC, or a hash that does not match
+  the file is `invalid_value` (`field` `ref` or `sha256`). Missing SYNC is `missing_prerequisite`
+  (`field` `sync`, hint `chanchi sync init`).
+- Later rounds of a hash audit accept only `--sha256`. A commit or version audit refuses `--sha256`.
+- `audit vote` and `audit close` do not re-hash. Reports stay in private scratch paths until the round
+  closes; `report_dir` is the folder they move to afterwards.
 
 ## scoring
 

@@ -464,7 +464,7 @@ def cmd_audit_open(args):
     with _conn() as conn:
         return audits.open_audit(
             conn, kind=args.kind, ref=args.ref, author=args.author, commit=args.commit,
-            version=args.version, change=args.change,
+            version=args.version, sha256=args.sha256, change=args.change,
             project_id=audits.resolve_project_id(conn, args.project),
             roster=roster, which=shutil.which, sync_root=sync.sync_dir(),
         )
@@ -475,7 +475,7 @@ def cmd_audit_unavailable(args):
     with _conn() as conn:
         return audits.mark_unavailable(
             conn, args.id, round=args.round, seat=args.seat, reason=args.reason,
-            roster=roster, which=shutil.which,
+            roster=roster, which=shutil.which, sync_root=sync.sync_dir(),
         )
 
 
@@ -514,8 +514,8 @@ def cmd_audit_round(args):
     roster = sync.roster()
     with _conn() as conn:
         return audits.next_round(
-            conn, args.id, commit=args.commit, version=args.version, roster=roster, which=shutil.which,
-            sync_root=sync.sync_dir(),
+            conn, args.id, commit=args.commit, version=args.version, sha256=args.sha256,
+            roster=roster, which=shutil.which, sync_root=sync.sync_dir(),
         )
 
 
@@ -935,6 +935,7 @@ def build_parser() -> argparse.ArgumentParser:
     subject = p.add_mutually_exclusive_group(required=True)
     subject.add_argument("--commit", help="the commit the first round audits")
     subject.add_argument("--version", help="the item version the first round audits")
+    subject.add_argument("--sha256", help="SHA-256 of a regular file under SYNC")
     p.add_argument("--change", help="a chanchi change ref of the project (needs a project)")
     p = leaf(g, "unavailable", cmd_audit_unavailable, "mark a seat's auditor unavailable and refill the seat", project=False)
     p.add_argument("id", type=_int("id"))
@@ -971,6 +972,7 @@ def build_parser() -> argparse.ArgumentParser:
     nxt = p.add_mutually_exclusive_group(required=True)
     nxt.add_argument("--commit", help="the commit the next round audits")
     nxt.add_argument("--version", help="the item version the next round audits")
+    nxt.add_argument("--sha256", help="SHA-256 of the same SYNC file for the next round")
 
     g = group("scoring", "scoring formulas")
     leaf(g, "explain", cmd_scoring_explain, "show current weights and formulas")

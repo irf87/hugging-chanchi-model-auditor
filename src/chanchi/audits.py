@@ -3,10 +3,15 @@
 Design: docs/designs/global-items.md, "Redundant audits". This module opens audits and rounds,
 fills seats from the roster, refills a seat whose auditor could not run, and reads audits back.
 chanchi never launches a harness: `launch` is a line for the orchestrator to run.
+
+A `--sha256` subject is a regular file under SYNC (docs/designs/private-work-guard.md, Part 2).
+The round stores `sha256:<hex>`. Seat launch lines name that file and add the sync root.
 """
 
 from __future__ import annotations
 
+import hashlib
+import re
 import shutil
 import sqlite3
 from collections.abc import Callable
@@ -24,6 +29,9 @@ REPORT_DIR = "<report-dir>"
 MIN_VOTERS = 2
 DISTINCT_FAMILIES = 3
 MAX_ROUNDS = 3
+_SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+_HASH_SUBJECT = re.compile(r"^sha256:[0-9a-f]{64}$")
+_NO_SHA256_KINDS = frozenset({"item", "adoption"})
 
 Which = Callable[[str], str | None]
 
@@ -188,6 +196,8 @@ def _fill(
     audit_id: int,
     which: Which = shutil.which,
     now: str | None = None,
+    prompt: str = PROMPT,
+    add_dirs: tuple[str, ...] = (REPORT_DIR,),
 ) -> tuple[list[dict], list[dict]]:
     """Seat the given numbers from the roster, preferring families not yet seated.
 
@@ -218,9 +228,9 @@ def _fill(
             agent=AUDITOR_AGENT,
             model=entry["model"],
             effort=entry.get("effort"),
-            prompt=PROMPT,
+            prompt=prompt,
             profile="read-only",
-            add_dirs=(REPORT_DIR,),
+            add_dirs=add_dirs,
         )
         conn.execute(
             "INSERT INTO audit_seats (round_id, seat, model_id, effort, status, created_at, updated_at) "
@@ -241,7 +251,13 @@ def _fill(
     return seated, skipped
 
 
-def _seat_view(row: sqlite3.Row, *, launch: bool) -> dict:
+def _seat_view(
+    row: sqlite3.Row,
+    *,
+    launch: bool,
+    prompt: str = PROMPT,
+    add_dirs: tuple[str, ...] = (REPORT_DIR,),
+) -> dict:
     view = {
         "seat": row["seat"],
         "spec": _spec(row["agent"], row["model"], row["effort"]),
@@ -256,9 +272,9 @@ def _seat_view(row: sqlite3.Row, *, launch: bool) -> dict:
             agent=AUDITOR_AGENT,
             model=row["model"],
             effort=row["effort"],
-            prompt=PROMPT,
+            prompt=prompt,
             profile="read-only",
-            add_dirs=(REPORT_DIR,),
+            add_dirs=add_dirs,
         )
     if row["family"] is None:
         view["hint"] = _family_hint(row["agent"], row["model"])
@@ -357,6 +373,9 @@ def _finalize_round_open(
     round_id: int,
     skipped: list[dict],
     stamp: str,
+    *,
+    prompt: str = PROMPT,
+    add_dirs: tuple[str, ...] = (REPORT_DIR,),
 ) -> dict:
     """Recompute degraded, apply the quorum escalation rule, and return the round-open payload."""
     degraded = refresh_degraded(conn, round_id)
@@ -371,7 +390,9 @@ def _finalize_round_open(
         conn.execute(
             "UPDATE audits SET outcome = ?, closed_at = ? WHERE id = ?", (outcome_val, stamp, audit_id)
         )
-    seats = [_seat_view(r, launch=outcome_val is None) for r in active]
+    seats = [
+        _seat_view(r, launch=outcome_val is None, prompt=prompt, add_dirs=add_dirs) for r in active
+    ]
     return {
         "audit_id": audit_id,
         "round": round_no,
@@ -406,6 +427,123 @@ def _is_approval(vote_row) -> bool:
     return False
 
 
+def _require_sync(sync_root: Path | None) -> Path:
+    if sync_root is None or not sync_root.is_dir():
+        raise ChanchiError(
+            "missing_prerequisite",
+            "SYNC is not initialized",
+            field="sync",
+            hint="chanchi sync init",
+        )
+    return sync_root
+
+
+def _review_topic(ref: str) -> str:
+    """`<topic>` from `reviews/<topic>/...` in the ref, else the filename stem.
+
+    A file named `name.brief.md` drops `.brief` before `.md`.
+    """
+    parts = Path(ref).parts
+    if "reviews" in parts:
+        index = parts.index("reviews")
+        if index + 1 < len(parts) - 1:
+            return parts[index + 1]
+    name = Path(ref).name
+    if name.endswith(".brief.md"):
+        return name[: -len(".brief.md")]
+    return Path(name).stem
+
+
+def _report_dir(sync_root: Path, ref: str) -> str:
+    return f"{sync_root}/reviews/{_review_topic(ref)}/"
+
+
+def _contained_file(sync_root: Path, ref: str) -> Path:
+    """A regular file under `sync_root`, or `invalid_value` on `ref`.
+
+    `sync_root` itself may be a symlink (SYNC often is). Components of `ref` may not:
+    a symlink inside SYNC is rejected, and the resolved path must stay under the
+    resolved sync root.
+    """
+    path = Path(ref)
+    if path.is_absolute() or ".." in path.parts:
+        raise ChanchiError(
+            "invalid_value",
+            "ref must be a relative path under SYNC with no .. segments",
+            field="ref",
+            hint="a path relative to the SYNC root, for example ITEMS/skills/name.md",
+        )
+    current = sync_root
+    for part in path.parts:
+        if part in ("", "."):
+            continue
+        current = current / part
+        if current.is_symlink():
+            raise ChanchiError(
+                "invalid_value",
+                "ref must not traverse a symlink inside SYNC",
+                field="ref",
+                hint="pass the real file path under SYNC",
+            )
+    candidate = (sync_root / path).resolve()
+    root = sync_root.resolve()
+    if not candidate.is_file():
+        raise ChanchiError(
+            "invalid_value",
+            "ref must be a regular file under SYNC",
+            field="ref",
+            hint="pass a relative path to a file that exists in SYNC",
+        )
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        raise ChanchiError(
+            "invalid_value",
+            "ref resolves outside SYNC",
+            field="ref",
+            hint="pass a path that stays inside the SYNC root",
+        ) from None
+    return candidate
+
+
+def _hash_subject(ref: str, sha256: str, sync_root: Path | None) -> str:
+    """`sha256:<hex>` after the file under SYNC matches `sha256`."""
+    root = _require_sync(sync_root)
+    digest = (sha256 or "").strip()
+    if _SHA256_HEX.fullmatch(digest) is None:
+        raise ChanchiError(
+            "invalid_value",
+            "sha256 must be 64 lowercase hex characters",
+            field="sha256",
+            hint="the SHA-256 of the file bytes, as `shasum -a 256` prints in its first field",
+        )
+    candidate = _contained_file(root, ref)
+    actual = hashlib.sha256(candidate.read_bytes()).hexdigest()
+    if actual != digest:
+        raise ChanchiError(
+            "invalid_value",
+            "sha256 does not match the file",
+            field="sha256",
+            hint="recompute with `shasum -a 256` on the file under SYNC and pass the first field",
+        )
+    return f"sha256:{digest}"
+
+
+def _launch_binding(subject_at: str, ref: str, sync_root: Path | None) -> tuple[str, tuple[str, ...], str | None]:
+    """Prompt, add_dirs and report_dir for a round. Hash subjects name the file and the sync root."""
+    if _HASH_SUBJECT.fullmatch(subject_at or "") is None:
+        return PROMPT, (REPORT_DIR,), None
+    root = _require_sync(sync_root)
+    prompt = f"{subject_at} {ref} {PROMPT}"
+    return prompt, (REPORT_DIR, str(root)), _report_dir(root, ref)
+
+
+def _with_report_dir(payload: dict, report_dir: str | None) -> dict:
+    if report_dir is not None:
+        payload["report_dir"] = report_dir
+    return payload
+
+
 # --- open --------------------------------------------------------------------
 
 
@@ -417,6 +555,7 @@ def open_audit(
     author: str,
     commit: str | None = None,
     version: str | None = None,
+    sha256: str | None = None,
     change: str | None = None,
     project_id: int | None = None,
     roster: list[dict],
@@ -428,7 +567,25 @@ def open_audit(
     taxonomy.validate_choice("kind", kind, taxonomy.AUDIT_SUBJECT_KINDS)
     ref = _text("ref", ref)
     author = _text("author", author)
-    subject_at = _round_subject(kind, ref, commit, version, sync_root)
+    if sha256 is not None:
+        if commit is not None or version is not None:
+            raise ChanchiError(
+                "invalid_value",
+                "pass exactly one of --commit, --version and --sha256",
+                field="sha256",
+                hint="--sha256 hashes a file under SYNC and cannot be combined with --commit or --version",
+            )
+        if kind in _NO_SHA256_KINDS:
+            raise ChanchiError(
+                "invalid_value",
+                "an item or adoption audit does not take --sha256",
+                field="sha256",
+                hint="use --version for an item and --commit for an adoption",
+            )
+        subject_at = _hash_subject(ref, sha256, sync_root)
+    else:
+        subject_at = _round_subject(kind, ref, commit, version, sync_root)
+    prompt, add_dirs, report_dir = _launch_binding(subject_at, ref, sync_root)
     stamp = now or utc_now()
     with transaction(conn):
         change_id = _change_id(conn, project_id, change) if change is not None else None
@@ -442,9 +599,15 @@ def open_audit(
             (audit_id, subject_at, stamp),
         ).lastrowid
         _, skipped = _fill(
-            conn, round_id, list(SEATS), roster, audit_id=audit_id, which=which, now=stamp
+            conn, round_id, list(SEATS), roster, audit_id=audit_id, which=which, now=stamp,
+            prompt=prompt, add_dirs=add_dirs,
         )
-        return _finalize_round_open(conn, audit_id, 1, round_id, skipped, stamp)
+        return _with_report_dir(
+            _finalize_round_open(
+                conn, audit_id, 1, round_id, skipped, stamp, prompt=prompt, add_dirs=add_dirs,
+            ),
+            report_dir,
+        )
 
 
 # --- unavailable ---------------------------------------------------------------
@@ -460,20 +623,25 @@ def mark_unavailable(
     roster: list[dict],
     which: Which = shutil.which,
     now: str | None = None,
+    sync_root: Path | None = None,
 ) -> dict:
     """Record that a seat's auditor could not run and refill the seat from the roster."""
-    _audit_row(conn, audit_id)
+    audit = _audit_row(conn, audit_id)
     reason = _text("reason", reason)
     taxonomy.validate_choice("seat", seat, SEATS)
     stamp = now or utc_now()
     with transaction(conn):
         rnd = _open_round(conn, audit_id, round)
+        prompt, add_dirs, _ = _launch_binding(rnd["subject_at"], audit["subject_ref"], sync_root)
         current = _require_seat(conn, rnd["id"], round, seat, status="assigned", action="become unavailable")
         conn.execute(
             "UPDATE audit_seats SET status = 'unavailable', reason = ?, updated_at = ? WHERE id = ?",
             (reason, stamp, current["id"]),
         )
-        seated, skipped = _fill(conn, rnd["id"], [seat], roster, audit_id=audit_id, which=which, now=stamp)
+        seated, skipped = _fill(
+            conn, rnd["id"], [seat], roster, audit_id=audit_id, which=which, now=stamp,
+            prompt=prompt, add_dirs=add_dirs,
+        )
         degraded = refresh_degraded(conn, rnd["id"])
     return {
         "audit_id": audit_id,
@@ -688,6 +856,7 @@ def next_round(
     *,
     commit: str | None = None,
     version: str | None = None,
+    sha256: str | None = None,
     roster: list[dict],
     which: Which = shutil.which,
     now: str | None = None,
@@ -695,7 +864,29 @@ def next_round(
 ) -> dict:
     """Open the next round with the same seats when still available, refilling any gaps."""
     audit = _audit_row(conn, audit_id)
-    subject_at = _round_subject(audit["subject_kind"], audit["subject_ref"], commit, version, sync_root)
+    first = conn.execute(
+        "SELECT subject_at FROM audit_rounds WHERE audit_id = ? AND round = 1", (audit_id,)
+    ).fetchone()
+    hash_audit = first is not None and _HASH_SUBJECT.fullmatch(first["subject_at"] or "") is not None
+    if hash_audit:
+        if commit is not None or version is not None or sha256 is None:
+            raise ChanchiError(
+                "invalid_value",
+                "a hash audit accepts only --sha256",
+                field="sha256",
+                hint="pass the SHA-256 of the file under SYNC",
+            )
+        subject_at = _hash_subject(audit["subject_ref"], sha256, sync_root)
+    elif sha256 is not None:
+        raise ChanchiError(
+            "invalid_value",
+            "a commit or version audit does not take --sha256",
+            field="sha256",
+            hint="pass --commit or --version, matching round 1",
+        )
+    else:
+        subject_at = _round_subject(audit["subject_kind"], audit["subject_ref"], commit, version, sync_root)
+    prompt, add_dirs, report_dir = _launch_binding(subject_at, audit["subject_ref"], sync_root)
     stamp = now or utc_now()
     with transaction(conn):
         last = conn.execute(
@@ -746,8 +937,16 @@ def next_round(
                 to_fill.append(seat)
         skipped: list[dict] = []
         if to_fill:
-            _, skipped = _fill(conn, round_id, to_fill, roster, audit_id=audit_id, which=which, now=stamp)
-        return _finalize_round_open(conn, audit_id, next_no, round_id, skipped, stamp)
+            _, skipped = _fill(
+                conn, round_id, to_fill, roster, audit_id=audit_id, which=which, now=stamp,
+                prompt=prompt, add_dirs=add_dirs,
+            )
+        return _with_report_dir(
+            _finalize_round_open(
+                conn, audit_id, next_no, round_id, skipped, stamp, prompt=prompt, add_dirs=add_dirs,
+            ),
+            report_dir,
+        )
 
 
 # --- read ----------------------------------------------------------------------
