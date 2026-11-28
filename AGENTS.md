@@ -113,14 +113,14 @@ design), with their reviews in `docs/designs/reviews/<topic>/`. The first design
 - The orchestrator plans and audits; executors implement and hand off. Record
   sessions, incidents and verdicts with the `skill-chanchi-session-audit` skill; pick
   executors with `skill-chanchi-model-selection`.
-- The author does not judge its own work. Everything the orchestrator writes (designs, briefs,
-  rules, skills, agents, lessons) is audited before merge by agents from other conversations,
-  which check it against the request and the evidence: one auditor by default, two for a
-  critical subject (security, privacy, secrets, data loss, migrations, irreversible or
-  outward-facing actions), and a third only when the human asks. Each seat prefers a family
-  other than the author's when the roster allows; fewer distinct known families than seats is
-  degraded. Accepted when at least min(2, seats) approve (a pass, or a pass with only minor
-  fixes), at most three rounds, then the human decides. Procedure:
+- The author never audits its own work. The orchestrator picks the tier (the higher one when
+  in doubt) and states it in the brief and the merge commit. Low (docs, wording, comments,
+  test-only changes, small fixes outside critical areas): one executor and the gate, no audit.
+  Medium (new or changed behavior in code, skills or agent roles): one auditor. Critical
+  (security, privacy, secrets, data loss, migrations, irreversible or outward-facing actions):
+  two auditors, a third only when the human asks. Seats prefer another family when the roster
+  allows; fewer distinct known families than seats is degraded. Accepted when at least
+  min(2, seats) approve, at most three rounds, then the human decides. Procedure:
   `skill-chanchi-audit-rounds` and `docs/designs/global-items.md`.
 - When delegating to another harness, use unique agent names, isolate work in a
   git worktree, and point `CHANCHI_DB` at a scratch database so tests never touch
