@@ -833,7 +833,7 @@ def test_cli_full_flow_open_vote_close_publish_list_retire(cli_env, tmp_path):
     checked = run(cli_env, "items", "check")
     assert checked["problems"] == [] and checked["items"][0]["name"] == NAME_SKILL
     opened = run(cli_env, "audit", "open", "--kind", "item", "--ref", NAME_SKILL, "--author", "claude:opus:unknown",
-                 "--version", "0.1.0")
+                 "--version", "0.1.0", "--seats", "3")
     aid = opened["audit_id"]
     for seat in (1, 2, 3):
         run(cli_env, "audit", "vote", str(aid), "--round", "1", "--seat", str(seat), "--verdict", "pass",
@@ -902,7 +902,7 @@ def test_cli_check_and_publish_report_the_collision(collision_env):
     assert error["code"] == "invalid_value" and error["field"] == "items"
     assert [(p["item"], p["code"]) for p in error["details"]["problems"]] == [(NAME_SKILL, "project_item_collision")]
     aid = run(capsys, "audit", "open", "--kind", "item", "--ref", NAME_SKILL, "--author", "claude:opus:unknown",
-              "--version", "0.1.0")["audit_id"]
+              "--version", "0.1.0", "--seats", "3")["audit_id"]
     for seat in (1, 2, 3):
         run(capsys, "audit", "vote", str(aid), "--round", "1", "--seat", str(seat), "--verdict", "pass",
             "--blocking", "0", "--major", "0", "--minor", "0", "--report", "fixture")

@@ -1,4 +1,4 @@
-"""Redundant audits: open an audit, seat three auditors of different model families, show it.
+"""Redundant audits: open an audit, seat one to three auditors, show it.
 
 Design: docs/designs/global-items.md, "Redundant audits". This module opens audits and rounds,
 fills seats from the roster, refills a seat whose auditor could not run, and reads audits back.
@@ -27,7 +27,6 @@ AUDITOR_AGENT = "agent-chanchi-auditor"
 PROMPT = "<prompt>"
 REPORT_DIR = "<report-dir>"
 MIN_VOTERS = 2
-DISTINCT_FAMILIES = 3
 MAX_ROUNDS = 3
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 _HASH_SUBJECT = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -100,6 +99,22 @@ def _change_id(conn: sqlite3.Connection, project_id: int | None, ref: str) -> in
     return row["id"]
 
 
+def _need(seats: int) -> int:
+    """Votes required to decide: one when the audit has one seat, otherwise two."""
+    return min(MIN_VOTERS, seats)
+
+
+def _seat_numbers(seats: int) -> tuple[int, ...]:
+    return SEATS[:seats]
+
+
+def _author_family(conn: sqlite3.Connection, author_model_id: int | None) -> str | None:
+    if author_model_id is None:
+        return None
+    row = conn.execute("SELECT family FROM models WHERE id = ?", (author_model_id,)).fetchone()
+    return row["family"] if row else None
+
+
 def _author_model_id(conn: sqlite3.Connection, author: str) -> int | None:
     """The catalog row of the author's spec, or None (decision D6: never an error)."""
     try:
@@ -134,9 +149,13 @@ def _unavailable_specs(conn: sqlite3.Connection, audit_id: int) -> set[str]:
 
 
 def is_degraded(conn: sqlite3.Connection, round_id: int) -> bool:
-    """Fewer than three distinct known families among the seats that are not unavailable (decision D8)."""
+    """Fewer distinct known families than the audit's seat count, among seats that are not unavailable."""
     families = {row["family"] for row in _active_seats(conn, round_id) if row["family"]}
-    return len(families) < DISTINCT_FAMILIES
+    row = conn.execute(
+        "SELECT a.seats FROM audits a JOIN audit_rounds r ON r.audit_id = a.id WHERE r.id = ?",
+        (round_id,),
+    ).fetchone()
+    return len(families) < int(row["seats"])
 
 
 def refresh_degraded(conn: sqlite3.Connection, round_id: int) -> bool:
@@ -198,12 +217,13 @@ def _fill(
     now: str | None = None,
     prompt: str = PROMPT,
     add_dirs: tuple[str, ...] = (REPORT_DIR,),
+    avoid_family: str | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """Seat the given numbers from the roster, preferring families not yet seated.
 
-    First pass: usable entries of a known family that is not seated yet. Second pass: the next
-    usable entries in roster order. Returns (seated, skipped); fewer seats than asked means the
-    roster is exhausted. The caller holds the transaction.
+    Known families other than the author's come first, then the author's family, then the rest
+    in roster order. Returns (seated, skipped); fewer seats than asked means the roster is
+    exhausted. The caller holds the transaction.
     """
     existing = _active_seats(conn, round_id)
     taken = {_spec(r["agent"], r["model"], r["effort"]) for r in existing}
@@ -211,14 +231,23 @@ def _fill(
     usable, skipped = _candidates(conn, roster, taken, blocked, which)
     families = {r["family"] for r in existing if r["family"]}
     chosen: list[dict] = []
-    for cand in usable:
-        family = cand["row"]["family"]
-        if len(chosen) < len(seat_numbers) and family and family not in families:
+
+    def take(want_known: bool, skip_author: bool) -> None:
+        for cand in usable:
+            if len(chosen) >= len(seat_numbers) or cand in chosen:
+                continue
+            family = cand["row"]["family"]
+            if want_known and (not family or family in families):
+                continue
+            if skip_author and family == avoid_family:
+                continue
             chosen.append(cand)
-            families.add(family)
-    for cand in usable:
-        if len(chosen) < len(seat_numbers) and cand not in chosen:
-            chosen.append(cand)
+            if family:
+                families.add(family)
+
+    take(True, True)
+    take(True, False)
+    take(False, False)
     stamp = now or utc_now()
     seated: list[dict] = []
     for seat, cand in zip(seat_numbers, chosen):
@@ -380,8 +409,9 @@ def _finalize_round_open(
     """Recompute degraded, apply the quorum escalation rule, and return the round-open payload."""
     degraded = refresh_degraded(conn, round_id)
     active = _active_seats(conn, round_id)
+    stored = conn.execute("SELECT seats FROM audits WHERE id = ?", (audit_id,)).fetchone()
     outcome_val = escalation = None
-    if len(active) < MIN_VOTERS:
+    if len(active) < _need(int(stored["seats"])):
         outcome_val, escalation = "escalated", "quorum"
         conn.execute(
             "UPDATE audit_rounds SET outcome = ?, escalation = ?, closed_at = ? WHERE id = ?",
@@ -558,13 +588,18 @@ def open_audit(
     sha256: str | None = None,
     change: str | None = None,
     project_id: int | None = None,
+    seats: int = 3,
     roster: list[dict],
     which: Which = shutil.which,
     now: str | None = None,
     sync_root: Path | None = None,
 ) -> dict:
-    """Create an audit and its round 1, then fill the three seats from the roster."""
+    """Create an audit and its round 1, then fill `seats` auditors from the roster.
+
+    The library default is 3 so existing callers keep the previous count. The CLI default is 1.
+    """
     taxonomy.validate_choice("kind", kind, taxonomy.AUDIT_SUBJECT_KINDS)
+    taxonomy.validate_choice("seats", seats, SEATS)
     ref = _text("ref", ref)
     author = _text("author", author)
     if sha256 is not None:
@@ -589,18 +624,19 @@ def open_audit(
     stamp = now or utc_now()
     with transaction(conn):
         change_id = _change_id(conn, project_id, change) if change is not None else None
+        author_id = _author_model_id(conn, author)
         audit_id = conn.execute(
             "INSERT INTO audits (subject_kind, subject_ref, project_id, change_id, author_raw, "
-            "author_model_id, opened_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (kind, ref, project_id, change_id, author, _author_model_id(conn, author), stamp),
+            "author_model_id, seats, opened_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (kind, ref, project_id, change_id, author, author_id, seats, stamp),
         ).lastrowid
         round_id = conn.execute(
             "INSERT INTO audit_rounds (audit_id, round, subject_at, opened_at) VALUES (?, 1, ?, ?)",
             (audit_id, subject_at, stamp),
         ).lastrowid
         _, skipped = _fill(
-            conn, round_id, list(SEATS), roster, audit_id=audit_id, which=which, now=stamp,
-            prompt=prompt, add_dirs=add_dirs,
+            conn, round_id, list(_seat_numbers(seats)), roster, audit_id=audit_id, which=which,
+            now=stamp, prompt=prompt, add_dirs=add_dirs, avoid_family=_author_family(conn, author_id),
         )
         return _with_report_dir(
             _finalize_round_open(
@@ -628,7 +664,7 @@ def mark_unavailable(
     """Record that a seat's auditor could not run and refill the seat from the roster."""
     audit = _audit_row(conn, audit_id)
     reason = _text("reason", reason)
-    taxonomy.validate_choice("seat", seat, SEATS)
+    taxonomy.validate_choice("seat", seat, _seat_numbers(int(audit["seats"])))
     stamp = now or utc_now()
     with transaction(conn):
         rnd = _open_round(conn, audit_id, round)
@@ -641,6 +677,7 @@ def mark_unavailable(
         seated, skipped = _fill(
             conn, rnd["id"], [seat], roster, audit_id=audit_id, which=which, now=stamp,
             prompt=prompt, add_dirs=add_dirs,
+            avoid_family=_author_family(conn, audit["author_model_id"]),
         )
         degraded = refresh_degraded(conn, rnd["id"])
     return {
@@ -674,8 +711,8 @@ def vote(
     now: str | None = None,
 ) -> dict:
     """Record an auditor seat's verdict, severity counts and report path."""
-    _audit_row(conn, audit_id)
-    taxonomy.validate_choice("seat", seat, SEATS)
+    audit = _audit_row(conn, audit_id)
+    taxonomy.validate_choice("seat", seat, _seat_numbers(int(audit["seats"])))
     taxonomy.validate_choice("verdict", verdict, taxonomy.AUDIT_VERDICTS)
     blocking = _non_negative("blocking", blocking)
     major = _non_negative("major", major)
@@ -727,9 +764,19 @@ def dissent(
     evidence: str,
     now: str | None = None,
 ) -> dict:
-    """Record the orchestrator's confirmed/rejected decision on a lone finding of a voted seat."""
-    _audit_row(conn, audit_id)
-    taxonomy.validate_choice("seat", seat, SEATS)
+    """Record the orchestrator's confirmed/rejected decision on a lone finding of a voted seat.
+
+    Dissent records apply only when the audit has at least two seats.
+    """
+    audit = _audit_row(conn, audit_id)
+    taxonomy.validate_choice("seat", seat, _seat_numbers(int(audit["seats"])))
+    if int(audit["seats"]) < 2:
+        raise ChanchiError(
+            "invalid_value",
+            "a one-seat audit does not record dissent",
+            field="seat",
+            hint="fix or reject each finding in the next round brief",
+        )
     taxonomy.validate_choice("severity", severity, taxonomy.AUDIT_SEVERITIES)
     taxonomy.validate_choice("decision", decision, taxonomy.DISSENT_DECISIONS)
     finding = _text("finding", finding)
@@ -757,20 +804,23 @@ def dissent(
     }
 
 
-def outcome(votes: list, dissents: list, round_no: int) -> tuple[str, str | None]:
-    """Compute (outcome, escalation) for a round from its voted seats, dissents and round number."""
-    if len(votes) < MIN_VOTERS:
+def outcome(
+    votes: list, dissents: list, round_no: int, *, seats: int = 3
+) -> tuple[str, str | None]:
+    """Compute (outcome, escalation) for a round. `seats` defaults to 3, the previous rule."""
+    need = _need(seats)
+    if len(votes) < need:
         return ("escalated", "quorum")
     fails = sum(1 for v in votes if _field(v, "verdict") == "fail")
-    if fails >= 2:
+    if fails >= need:
         raw = "rework"
     else:
         approvals = sum(1 for v in votes if _is_approval(v))
-        blocking_dissent = any(
+        blocking_dissent = seats >= 2 and any(
             _field(d, "decision") == "confirmed" and _field(d, "severity") in ("blocking", "major")
             for d in dissents
         )
-        raw = "accepted" if approvals >= 2 and not blocking_dissent else "fix"
+        raw = "accepted" if approvals >= need and not blocking_dissent else "fix"
     if raw in ("rework", "fix") and round_no == MAX_ROUNDS:
         return ("escalated", "round_cap")
     return (raw, None)
@@ -784,7 +834,7 @@ def close_round(
     now: str | None = None,
 ) -> dict:
     """Close an open round once no seat is assigned, computing its outcome and escalation."""
-    _audit_row(conn, audit_id)
+    audit = _audit_row(conn, audit_id)
     stamp = now or utc_now()
     with transaction(conn):
         rnd = _open_round(conn, audit_id, round)
@@ -804,7 +854,7 @@ def close_round(
             "WHERE s.round_id = ? ORDER BY s.seat, d.id",
             (rnd["id"],),
         ).fetchall()
-        round_outcome, escalation = outcome(votes, dissents, round)
+        round_outcome, escalation = outcome(votes, dissents, round, seats=int(audit["seats"]))
         audit_closed_at = stamp if round_outcome in ("accepted", "escalated") else None
         conn.execute(
             "UPDATE audit_rounds SET outcome = ?, escalation = ?, closed_at = ? WHERE id = ?",
@@ -920,7 +970,8 @@ def next_round(
         blocked = _unavailable_specs(conn, audit_id)
         by_seat = {r["seat"]: r for r in _active_seats(conn, last["id"])}
         to_fill: list[int] = []
-        for seat in SEATS:
+        avoid = _author_family(conn, audit["author_model_id"])
+        for seat in _seat_numbers(int(audit["seats"])):
             prev = by_seat.get(seat)
             if (
                 prev is not None
@@ -939,7 +990,7 @@ def next_round(
         if to_fill:
             _, skipped = _fill(
                 conn, round_id, to_fill, roster, audit_id=audit_id, which=which, now=stamp,
-                prompt=prompt, add_dirs=add_dirs,
+                prompt=prompt, add_dirs=add_dirs, avoid_family=avoid,
             )
         return _with_report_dir(
             _finalize_round_open(
@@ -1012,6 +1063,7 @@ def show(conn: sqlite3.Connection, audit_id: int) -> dict:
             "change": change["ref"] if change else None,
             "author": audit["author_raw"],
             "author_model": f"{author['agent']}:{author['model']}" if author else None,
+            "seats": audit["seats"],
             "outcome": audit["outcome"],
             "opened_at": audit["opened_at"],
             "closed_at": audit["closed_at"],

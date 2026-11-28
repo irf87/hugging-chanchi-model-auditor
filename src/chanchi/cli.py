@@ -466,7 +466,7 @@ def cmd_audit_open(args):
             conn, kind=args.kind, ref=args.ref, author=args.author, commit=args.commit,
             version=args.version, sha256=args.sha256, change=args.change,
             project_id=audits.resolve_project_id(conn, args.project),
-            roster=roster, which=shutil.which, sync_root=sync.sync_dir(),
+            seats=args.seats, roster=roster, which=shutil.which, sync_root=sync.sync_dir(),
         )
 
 
@@ -927,11 +927,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=_int("limit"), default=20)
     read_scope(p)
 
-    g = group("audit", "redundant audits: three auditors of different model families")
-    p = leaf(g, "open", cmd_audit_open, "open an audit and seat three auditors from the roster")
+    g = group("audit", "redundant audits: one to three auditors of different model families")
+    p = leaf(g, "open", cmd_audit_open, "open an audit and seat auditors from the roster")
     p.add_argument("--kind", required=True, help=" | ".join(taxonomy.AUDIT_SUBJECT_KINDS))
     p.add_argument("--ref", required=True, help="the subject: a path, an item name, <project>:<item>")
     p.add_argument("--author", required=True, help="agent:model[:effort] that made the subject")
+    p.add_argument("--seats", type=_int("seats"), default=1, help="1, 2 or 3 auditors (default 1)")
     subject = p.add_mutually_exclusive_group(required=True)
     subject.add_argument("--commit", help="the commit the first round audits")
     subject.add_argument("--version", help="the item version the first round audits")

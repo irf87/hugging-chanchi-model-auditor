@@ -355,7 +355,7 @@ Covered by: tests/test_lessons.py, tests/test_cli_integration.py
     chanchi models add --agent agy --model gemini-4-hydrogen-high --cost 1 --efforts high
 
 ### Driving it
-    chanchi audit open --kind design --ref docs/designs/example.md --author claude:opus:high --commit abc1234
+    chanchi audit open --kind design --ref docs/designs/example.md --author claude:opus:high --commit abc1234 --seats 3
     chanchi audit unavailable 1 --round 1 --seat 2 --reason "quota exceeded"
     chanchi audit vote 1 --round 1 --seat 1 --verdict pass_with_fixes --blocking 0 --major 1 --minor 2 --report round1-s1.md
     chanchi audit vote 1 --round 1 --seat 2 --verdict pass --blocking 0 --major 0 --minor 1 --report round1-s2.md
@@ -372,16 +372,18 @@ Covered by: tests/test_lessons.py, tests/test_cli_integration.py
     # because the file is `example.brief.md` (the `.brief` before `.md` is dropped):
     mkdir -p "$CHANCHI_SYNC/ITEMS/skills"
     printf 'draft\n' > "$CHANCHI_SYNC/ITEMS/skills/example.brief.md"
-    chanchi audit open --kind design --ref ITEMS/skills/example.brief.md --author claude:opus:high --sha256 "$(shasum -a 256 "$CHANCHI_SYNC/ITEMS/skills/example.brief.md" | awk '{print $1}')"
+    chanchi audit open --kind design --ref ITEMS/skills/example.brief.md --author claude:opus:high --sha256 "$(shasum -a 256 "$CHANCHI_SYNC/ITEMS/skills/example.brief.md" | awk '{print $1}')" --seats 3
     chanchi audit unavailable <id> --round 1 --seat 2 --reason "quota exceeded"
     chanchi audit round <id> --sha256 "<new hex after the file changes>"
 
 ### Evidence
-`audit open` prints `audit_id` `1`, `round` `1`, `degraded` and a `seats` list of three entries
-`{seat, spec, family, effort, status, launch}`: with the roster models above and all three binaries
-on `PATH` the families are `anthropic`, `google` and `minimax`, `degraded` is `false` and `outcome`
-is `null`. A binary that is not on `PATH`, or a roster model that is not in the catalog, appears in
-`skipped` with its reason and fix. With fewer than two seats filled the round closes at once:
+`audit open --seats {1,2,3}` stores the count (default `1`; a migrated row stays at `3`). The
+driving command above passes `--seats 3` and prints `audit_id` `1`, `round` `1`, `degraded` and a
+`seats` list of three entries `{seat, spec, family, effort, status, launch}`: with the roster
+models above and all three binaries on `PATH` the families are `anthropic`, `google` and
+`minimax`, `degraded` is `false` and `outcome` is `null`. `audit show` includes `seats`. A binary
+that is not on `PATH`, or a roster model that is not in the catalog, appears in `skipped` with
+its reason and fix. With fewer filled seats than `min(2, seats)` the round closes at once:
 `outcome` `escalated`, `escalation` `quorum`. `audit unavailable` prints the refilled `seat` (`null`
 when the roster is exhausted) and the recomputed `degraded`; `audit vote` marks each seat `voted`
 and records its verdict, counts and report path; `audit dissent` records a confirmed or rejected
@@ -404,6 +406,10 @@ Covered by: tests/test_audits.py, tests/test_harnesses.py, tests/test_sync.py, t
 
 ### Gotchas
 - `chanchi` never launches a harness: `launch` is a line the orchestrator runs, one conversation per seat.
+- `--seats` accepts only 1, 2 or 3 (`invalid_value`, `field` `seats`). `audit round` reuses the stored count and does not take `--seats`. `audit unavailable` and `audit vote` refuse a seat number above that count.
+- `degraded` is true when fewer distinct known families sit than the stored count. Seating prefers a known family other than the author's when the roster allows.
+- `audit dissent` applies only when the stored count is at least 2. With one seat, fix or reject each finding in the next round brief.
+- The outcome threshold is `min(2, seats)`: fewer voted seats is `escalated` (`quorum`); that many `fail` votes is `rework`; that many approvals and no confirmed lone blocking or major dissent is `accepted`; otherwise `fix`. Round 3 ending in `fix` or `rework` is `escalated` (`round_cap`). Three seats keep the previous two-vote rule.
 - Each `launch` line carries its harness's permission flags and a `<report-dir>` placeholder (where present) to replace with the seat's private report folder. A `--sha256` seat also gets an `--add-dir` for the SYNC root (`opencode` ignores it) and the document's `sha256:<hex>` and ref in the prompt, ahead of `<prompt>`.
 - A model with `family: null` never counts as a distinct family; the seat carries the hint
   `chanchi models set <agent:model> --family <name>`.

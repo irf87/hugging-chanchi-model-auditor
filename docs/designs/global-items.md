@@ -26,8 +26,11 @@ agents, a gate and a feature map. This design lets chanchi help the projects tha
    (`<item>-chanchi-<slug>-<name>`) and its own trust system.
 4. **Replication.** An agent reads how a project works today and writes a plan to replicate
    chanchi's model in that project's context: the same pattern at every level (fractal).
-5. **Redundant audits.** Every one of these steps is audited by three auditors of different model
-   families, accepted when at least two pass, at most three rounds.
+5. **Redundant audits.** Revision (2026-11-27): one auditor by default, two for a critical
+   subject (security, privacy, secrets, data loss, database migrations, irreversible or
+   outward-facing actions), and a third only when the human asks. Accepted when at least
+   min(2, seats) approve, at most three rounds. The original rule (three auditors, two of
+   three) is how this design was audited; that history stays in the revision line above.
 
 ### Principles
 
@@ -389,7 +392,8 @@ regenerated with the migration. Phases 3 and 4 add migration 006 (below).
 
 `skill-chanchi-audit-rounds` tells the orchestrator how to run the procedure: what needs an audit
 (everything the orchestrator writes, every global item version, every adoption decision, every
-replication plan), how to write one brief for three auditors, how to keep reports private until
+replication plan), how to write one brief for the audit's seats (revision 2026-11-27: one by
+default, two for a critical subject, three only when the human asks), how to keep reports private until
 all seats voted, how to record votes, unavailability and dissent, and when to stop.
 `agent-chanchi-orchestrator` points to it. Until phase 1 is built, the procedure is run by hand
 and its rounds are backfilled into the database when the commands exist.
