@@ -64,6 +64,13 @@ def test_adoption_imports_only_domain_modules_it_may():
     assert not extra, f"adoption.py imports {sorted(extra)}; it may import only {sorted(allowed)}."
 
 
+def test_privacy_imports_only_the_modules_the_design_allows():
+    assert "privacy" in MODULES, "privacy.py does not exist yet"
+    allowed = {"db", "errors", "inventory", "projects"}
+    extra = MODULES["privacy"] - allowed
+    assert not extra, f"privacy.py imports {sorted(extra)}; it may import only {sorted(allowed)}."
+
+
 def test_items_and_inventory_never_import_adoption():
     assert "adoption" not in MODULES["items"], "items.py must never import adoption.py"
     assert "adoption" not in MODULES["inventory"], "inventory.py must never import adoption.py"

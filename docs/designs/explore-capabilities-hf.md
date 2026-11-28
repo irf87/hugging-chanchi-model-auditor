@@ -935,8 +935,7 @@ planner's. In an agy model name such as `gemini-4-hydrogen-high`, `-high` is par
 name (agy exposes one model per reasoning level); the chanchi spec repeats it as the effort,
 `agy:gemini-4-hydrogen-high:high`, and the two must match.
 
-Executors are launched with `herdr agent start <session> --kind agy --pane <pane-id> -- --agent
-executor --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions`. The owner
+Executors are launched in a herdr pane as the agy executor agent, on the Hydrogen model at high effort, with the skip-permissions switch. The owner
 chose `gemini-4-hydrogen-high` as the successor of `gemini-3.8-flash-high`. Before each session
 the planner re-runs `chanchi recommend` and records its output in the protocol line.
 

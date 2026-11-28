@@ -883,7 +883,7 @@ def collision_env(cli_env, tmp_path, monkeypatch):
     root = tmp_path / "SYNC"
     (root / "ITEMS" / "agents").mkdir(parents=True)
     make_skill(root)
-    repo = tmp_path / "project-a"
+    repo = tmp_path / "alpha-repo"
     folder = repo / ".agents" / "skills" / NAME_SKILL
     folder.mkdir(parents=True)
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)

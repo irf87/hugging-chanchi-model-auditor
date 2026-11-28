@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from chanchi.privacy import _STAND_IN
+
 ROOT = Path(__file__).resolve().parent.parent
 REFS = "external-references"
 MIN_SEGMENT = 5
@@ -22,6 +24,10 @@ FIX = "describe it generically (a consumer project); see AGENTS.md"
 # /Users/<name> or /home/<name>, with or without a trailing slash.
 HOME_PATH = re.compile(
     r"/(?:Users|home)/(?P<name>[^/\s<>`'\"*,;:)\]]+)(?:/|(?=$|[\s'\"`,;:)\]]))"
+)
+# Harness scratch dirs encode the same path as -Users-<name>- or -home-<name>-.
+DASHED_HOME = re.compile(
+    r"-(?:Users|home)-(?P<name>[^/\s<>`'\"*,;:)\]-]+)(?:-|(?=$|[\s'\"`,;:)\]]))"
 )
 
 
@@ -57,9 +63,10 @@ def _is_placeholder(name):
 
 
 def _home_path(text):
-    for match in HOME_PATH.finditer(text):
-        if not _is_placeholder(match.group("name")):
-            return match.group(0)
+    for pattern in (HOME_PATH, DASHED_HOME):
+        for match in pattern.finditer(text):
+            if not _is_placeholder(match.group("name")):
+                return match.group(0)
     return None
 
 
@@ -125,6 +132,47 @@ def test_no_home_paths_in_tracked_files():
     assert not hits, (
         f"Home paths are private. Fix: write ~/... and {FIX}.\n" + "\n".join(hits)
     )
+
+
+def _untracked_files():
+    return [p for p in _git("ls-files", "-z", "-o", "--exclude-standard").split("\0") if p]
+
+
+def _under_docs_reviews(rel):
+    parts = Path(rel).parts
+    return bool(parts) and parts[0] == "docs" and "reviews" in parts[1:]
+
+
+def test_untracked_docs_reviews_have_no_stand_ins():
+    hits = []
+    for rel in _untracked_files():
+        if not _under_docs_reviews(rel):
+            continue
+        for number, line in _lines(rel):
+            if _STAND_IN.search(line):
+                hits.append(f"{rel}:{number}")
+    assert not hits, (
+        "Stand-in names in untracked docs/**/reviews/** belong in SYNC/. Hits:\n"
+        + "\n".join(hits)
+    )
+
+
+def test_pre_commit_invokes_privacy_check_staged():
+    text = (ROOT / ".githooks" / "pre-commit").read_text(encoding="utf-8")
+    assert "chanchi privacy check --staged" in text
+
+
+def test_home_path_detects_dashed_encoded_scratch():
+    sample = "alice"
+    dashed_users = "-".join(("", "Users", sample, "Development", "work"))
+    dashed_home = "-".join(("", "home", sample, "work"))
+    found = _home_path("scratch/" + dashed_users)
+    assert found is not None and sample in found
+    found = _home_path("scratch/" + dashed_home)
+    assert found is not None and sample in found
+    assert _home_path("scratch/-Users-$USER-work") is None
+    assert _home_path("scratch/-Users-{user}-work") is None
+    assert _home_path("scratch/-Users-<name>-work") is None
 
 
 def test_no_reference_project_names_in_tracked_files():

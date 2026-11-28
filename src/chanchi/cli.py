@@ -21,6 +21,7 @@ from chanchi import (
     inventory,
     items,
     lessons,
+    privacy,
     projects,
     record,
     scoring,
@@ -463,7 +464,7 @@ def cmd_audit_open(args):
     with _conn() as conn:
         return audits.open_audit(
             conn, kind=args.kind, ref=args.ref, author=args.author, commit=args.commit,
-            version=args.version, change=args.change,
+            version=args.version, sha256=args.sha256, change=args.change,
             project_id=audits.resolve_project_id(conn, args.project),
             roster=roster, which=shutil.which, sync_root=sync.sync_dir(),
         )
@@ -474,7 +475,7 @@ def cmd_audit_unavailable(args):
     with _conn() as conn:
         return audits.mark_unavailable(
             conn, args.id, round=args.round, seat=args.seat, reason=args.reason,
-            roster=roster, which=shutil.which,
+            roster=roster, which=shutil.which, sync_root=sync.sync_dir(),
         )
 
 
@@ -513,8 +514,8 @@ def cmd_audit_round(args):
     roster = sync.roster()
     with _conn() as conn:
         return audits.next_round(
-            conn, args.id, commit=args.commit, version=args.version, roster=roster, which=shutil.which,
-            sync_root=sync.sync_dir(),
+            conn, args.id, commit=args.commit, version=args.version, sha256=args.sha256,
+            roster=roster, which=shutil.which, sync_root=sync.sync_dir(),
         )
 
 
@@ -625,6 +626,63 @@ def cmd_items_decide(args):
 
 
 # --- parser ----------------------------------------------------------------
+
+
+def _refuse_sync_paths(paths: list[str] | None) -> None:
+    """`--path` must not point at SYNC. The check module never imports sync."""
+    if not paths:
+        return
+    root = sync.sync_dir()
+    if root is None:
+        return
+    root_resolved = root.resolve()
+    for raw in paths:
+        candidate = Path(raw).expanduser()
+        try:
+            candidate.resolve().relative_to(root_resolved)
+        except ValueError:
+            continue
+        raise ChanchiError(
+            "invalid_value",
+            "refusing a path under SYNC",
+            field="path",
+            hint="keep that content in SYNC; do not pass it to privacy check",
+        )
+
+
+def cmd_privacy_check(args):
+    _refuse_sync_paths(args.path)
+    if args.tracked:
+        mode = "tracked"
+    elif args.path:
+        mode = "path"
+    elif args.text is not None:
+        mode = "text"
+    else:
+        mode = "staged"
+    result = privacy.check(
+        Path.cwd(),
+        mode=mode,
+        paths=args.path,
+        text=None if args.text is None else sys.stdin.read(),
+        label=args.text,
+    )
+    counts = result["counts"]
+    warnings = result["scan_warnings"]
+    total = sum(counts.values())
+    if total:
+        details: dict = {"counts": counts, "scan_warnings": warnings}
+        if not args.counts_only:
+            details = {"findings": result["findings"], **details}
+        raise ChanchiError(
+            "privacy_leak",
+            f"{total} privacy leak" if total == 1 else f"{total} privacy leaks",
+            hint="move the content to SYNC/",
+            details=details,
+        )
+    if args.counts_only or warnings:
+        return {"counts": counts, "scan_warnings": warnings}
+    return {}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -877,6 +935,7 @@ def build_parser() -> argparse.ArgumentParser:
     subject = p.add_mutually_exclusive_group(required=True)
     subject.add_argument("--commit", help="the commit the first round audits")
     subject.add_argument("--version", help="the item version the first round audits")
+    subject.add_argument("--sha256", help="SHA-256 of a regular file under SYNC")
     p.add_argument("--change", help="a chanchi change ref of the project (needs a project)")
     p = leaf(g, "unavailable", cmd_audit_unavailable, "mark a seat's auditor unavailable and refill the seat", project=False)
     p.add_argument("id", type=_int("id"))
@@ -913,6 +972,7 @@ def build_parser() -> argparse.ArgumentParser:
     nxt = p.add_mutually_exclusive_group(required=True)
     nxt.add_argument("--commit", help="the commit the next round audits")
     nxt.add_argument("--version", help="the item version the next round audits")
+    nxt.add_argument("--sha256", help="SHA-256 of the same SYNC file for the next round")
 
     g = group("scoring", "scoring formulas")
     leaf(g, "explain", cmd_scoring_explain, "show current weights and formulas")
@@ -958,6 +1018,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--local", default=None, help="wrapper or project item name")
     p.add_argument("--reason", required=True, help="why this decision was chosen")
     p.add_argument("--audit", required=True, type=_int("audit"), help="the id of the accepted `adoption` audit")
+
+    g = group("privacy", "private-work guard for paths, stand-ins and fingerprints")
+    p = leaf(g, "check", cmd_privacy_check, "scan staged, tracked, path or stdin text", project=False)
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--staged", action="store_true", help="scan the index (the default)")
+    mode.add_argument("--tracked", action="store_true", help="scan every file at HEAD")
+    mode.add_argument("--path", action="append", default=None, metavar="PATH", help="scan this file (repeatable)")
+    mode.add_argument("--text", metavar="LABEL", help="scan all of stdin; LABEL names the findings")
+    p.add_argument(
+        "--counts-only", action="store_true",
+        help="per-rule counts and scan warnings only; no findings and no matched text",
+    )
     return parser
 
 

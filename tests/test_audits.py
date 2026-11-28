@@ -1,5 +1,6 @@
 """audit open | unavailable | show | list: seat filling, degraded rounds, quorum and the CLI."""
 
+import hashlib
 import json
 import shutil
 
@@ -411,6 +412,133 @@ def test_cli_project_detected_from_a_recorded_change(cli_env, git_repo):
     assert error["code"] == "invalid_value"
     error = fail(cli_env, "audit", "show", "42")
     assert error["code"] == "unknown_audit"
+
+
+def _sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _assert_hash_launch(line, digest, ref, sync_root, *, add_dir):
+    assert f"sha256:{digest} {ref} <prompt>" in line
+    marker = f'--add-dir "<report-dir>" --add-dir "{sync_root}"'
+    if add_dir:
+        assert marker in line
+    else:
+        assert "--add-dir" not in line
+
+
+def test_audit_open_sha256_round_trip(cli_env, tmp_path, monkeypatch):
+    """A SYNC file is audited by hash: open, vote, close, then a second round on the new bytes."""
+    real = tmp_path / "sync-real"
+    subject = real / "ITEMS" / "skills" / "demo.brief.md"
+    subject.parent.mkdir(parents=True)
+    subject.write_text("draft one\n", encoding="utf-8")
+    link = tmp_path / "sync"
+    link.symlink_to(real, target_is_directory=True)
+    monkeypatch.setenv("CHANCHI_SYNC", str(link))
+    rel = "ITEMS/skills/demo.brief.md"
+    digest = _sha256(subject)
+
+    opened = ok(
+        cli_env, "audit", "open", "--kind", "design", "--ref", rel,
+        "--author", "claude:opus:high", "--sha256", digest,
+    )
+    assert opened["report_dir"] == f"{link}/reviews/demo/"
+    assert opened["degraded"] is False and opened["round"] == 1
+    _assert_hash_launch(opened["seats"][0]["launch"], digest, rel, link, add_dir=True)
+    _assert_hash_launch(opened["seats"][1]["launch"], digest, rel, link, add_dir=True)
+    _assert_hash_launch(opened["seats"][2]["launch"], digest, rel, link, add_dir=False)
+    shown = ok(cli_env, "audit", "show", "1")
+    assert shown["rounds"][0]["subject_at"] == f"sha256:{digest}"
+
+    moved = ok(cli_env, "audit", "unavailable", "1", "--round", "1", "--seat", "2", "--reason", "quota")
+    _assert_hash_launch(moved["seat"]["launch"], digest, rel, link, add_dir=True)
+
+    for seat, verdict in ((1, "fail"), (2, "fail"), (3, "pass")):
+        ok(
+            cli_env, "audit", "vote", "1", "--round", "1", "--seat", str(seat),
+            "--verdict", verdict, "--blocking", "0", "--major", "0", "--minor", "0",
+            "--report", f"scratch-r{seat}.md",
+        )
+    closed = ok(cli_env, "audit", "close", "1", "--round", "1")
+    assert closed["outcome"] == "rework"
+
+    subject.write_text("draft two\n", encoding="utf-8")
+    digest2 = _sha256(subject)
+    stale = fail(cli_env, "audit", "round", "1", "--sha256", digest)
+    assert stale["code"] == "invalid_value" and stale["field"] == "sha256"
+    nxt = ok(cli_env, "audit", "round", "1", "--sha256", digest2)
+    assert nxt["round"] == 2 and nxt["report_dir"] == f"{link}/reviews/demo/"
+    _assert_hash_launch(nxt["seats"][0]["launch"], digest2, rel, link, add_dir=True)
+    shown = ok(cli_env, "audit", "show", "1")
+    assert shown["rounds"][1]["subject_at"] == f"sha256:{digest2}"
+
+    reviewed = real / "reviews" / "private-work-guard" / "notes.md"
+    reviewed.parent.mkdir(parents=True)
+    reviewed.write_text("notes\n", encoding="utf-8")
+    topic_open = ok(
+        cli_env, "audit", "open", "--kind", "design", "--ref", "reviews/private-work-guard/notes.md",
+        "--author", "claude:opus:high", "--sha256", _sha256(reviewed),
+    )
+    assert topic_open["report_dir"] == f"{link}/reviews/private-work-guard/"
+
+    before = ok(cli_env, "audit", "list")["audits"]
+    wrong = fail(
+        cli_env, "audit", "open", "--kind", "design", "--ref", rel,
+        "--author", "claude:opus:high", "--sha256", "0" * 64,
+    )
+    assert wrong["code"] == "invalid_value" and wrong["field"] == "sha256"
+    outside = fail(
+        cli_env, "audit", "open", "--kind", "design", "--ref", "../outside.md",
+        "--author", "claude:opus:high", "--sha256", digest2,
+    )
+    assert outside["code"] == "invalid_value" and outside["field"] == "ref"
+    absolute = tmp_path / "outside.md"
+    absolute.write_text("nope\n", encoding="utf-8")
+    escaped = fail(
+        cli_env, "audit", "open", "--kind", "design", "--ref", str(absolute),
+        "--author", "claude:opus:high", "--sha256", _sha256(absolute),
+    )
+    assert escaped["code"] == "invalid_value" and escaped["field"] == "ref"
+    secret = tmp_path / "secret.md"
+    secret.write_text("secret\n", encoding="utf-8")
+    (real / "ITEMS" / "escape.md").symlink_to(secret)
+    linked = fail(
+        cli_env, "audit", "open", "--kind", "design", "--ref", "ITEMS/escape.md",
+        "--author", "claude:opus:high", "--sha256", _sha256(secret),
+    )
+    assert linked["code"] == "invalid_value" and linked["field"] == "ref"
+    mixed = fail(
+        cli_env, "audit", "open", "--kind", "design", "--ref", rel,
+        "--author", "claude:opus:high", "--sha256", digest2, "--commit", "abc123",
+    )
+    assert mixed["code"] == "invalid_value"
+    for kind in ("item", "adoption"):
+        refused = fail(
+            cli_env, "audit", "open", "--kind", kind, "--ref", rel,
+            "--author", "claude:opus:high", "--sha256", digest2,
+        )
+        assert refused["code"] == "invalid_value" and refused["field"] == "sha256"
+    assert ok(cli_env, "audit", "list")["audits"] == before
+
+    commit_audit = ok(
+        cli_env, "audit", "open", "--kind", "design", "--ref", "docs/designs/x.md",
+        "--author", "claude:opus:high", "--commit", "abc123",
+    )
+    on_commit = fail(
+        cli_env, "audit", "round", str(commit_audit["audit_id"]), "--sha256", digest2,
+    )
+    assert on_commit["code"] == "invalid_value" and on_commit["field"] == "sha256"
+    on_hash = fail(cli_env, "audit", "round", "1", "--commit", "def567")
+    assert on_hash["code"] == "invalid_value" and on_hash["field"] == "sha256"
+
+    monkeypatch.setenv("CHANCHI_SYNC", str(tmp_path / "missing-sync"))
+    missing = fail(
+        cli_env, "audit", "open", "--kind", "design", "--ref", rel,
+        "--author", "claude:opus:high", "--sha256", digest2,
+    )
+    assert missing["code"] == "missing_prerequisite" and missing["field"] == "sync"
+    assert missing["hint"] == "chanchi sync init"
 
 
 # --- outcome (pure function) -------------------------------------------------

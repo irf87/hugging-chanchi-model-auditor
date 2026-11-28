@@ -19,7 +19,7 @@ projects' copies and accepted by a redundant item audit (chanchi audit 5, round 
    `missing: []`. Both projects' `git status --porcelain` unchanged.
 3. **Propose.** `chanchi items propose --owner-promote skill-chanchi-global-herdr` → 16 proposals,
    `min_uses: 3`, `vendored_share: 0.5`. Proposal 7, `skill-chanchi-global-herdr`: `rules:
-   ["same_name"]`, one cluster (`<A>:agents/skills/herdr`, `<B>:.agents/skills/workflow/herdr`),
+   ["same_name"]`, one cluster (`<A>:<item path>`, `<B>:<item path>`),
    shared block 212 lines (A from line 112, B from line 237), share 0.656, `uses: 1`,
    `owner_promoted: true`, `eligible: true`. The other 15 candidates (same-name copies of
    workflow skills and agents in both projects) have `uses` 1-2 and are not eligible: evidence

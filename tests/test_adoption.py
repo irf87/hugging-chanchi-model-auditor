@@ -163,8 +163,8 @@ def env(conn, tmp_path, monkeypatch):
     write_skill(sync_root, DRAFT_NAME, version="0.1.0", status="draft")
     publish_agent(conn, sync_root, AGENT_NAME, "0.1.0")
 
-    proj_a, pid_a = git_project(tmp_path, conn, "project-a")
-    proj_b, pid_b = git_project(tmp_path, conn, "project-b")
+    proj_a, pid_a = git_project(tmp_path, conn, "alpha-repo")
+    proj_b, pid_b = git_project(tmp_path, conn, "beta-repo")
 
     put(proj_a, ".agents/skills/tool-x/SKILL.md", "---\nname: tool-x\ndescription: A tool.\n---\nBody\n")
     inventory.scan(conn)
@@ -175,10 +175,10 @@ def env(conn, tmp_path, monkeypatch):
         "tmp": tmp_path,
         "a": proj_a,
         "a_id": pid_a,
-        "a_slug": "project-a",
+        "a_slug": "alpha-repo",
         "b": proj_b,
         "b_id": pid_b,
-        "b_slug": "project-b",
+        "b_slug": "beta-repo",
     }
 
 
@@ -190,7 +190,7 @@ def test_inbox_lists_published_as_new_never_draft_and_populates_similar(env):
     before_a = snapshot(env["a"])
 
     inbox_a = adoption.inbox(conn, sync_root, project_id=env["a_id"], slug=env["a_slug"])
-    assert inbox_a["project"] == "project-a"
+    assert inbox_a["project"] == "alpha-repo"
     assert inbox_a["problems"] == []
     assert [e["item"] for e in inbox_a["entries"]] == [AGENT_NAME, SKILL_NAME]
 
@@ -246,13 +246,13 @@ def test_inbox_similar_proposal_evidence_kind_filter_sorting_and_rescan(env):
     put(env["a"], ".agents/skills/alt-tool-x/SKILL.md", "---\nname: tool-x\ndescription: Second.\n---\nBody\n")
     put(env["a"], ".claude/agents/tool-x.md", "---\nname: tool-x\ndescription: Agent.\n---\nBody\n")
     put(env["a"], ".agents/skills/custom-alias/SKILL.md", "---\nname: custom-alias\ndescription: Alias.\n---\nBody\n")
-    inventory.scan(conn, project="project-a")
+    inventory.scan(conn, project="alpha-repo")
 
     evidence = {
         "rules": ["same_name"],
         "copies": [
             {
-                "project": "project-a",
+                "project": "alpha-repo",
                 "kind": "skill",
                 "name": "tool-x",
                 "path": ".agents/skills/tool-x",  # matches both name and proposal -> must appear once
@@ -282,7 +282,7 @@ def test_inbox_similar_proposal_evidence_kind_filter_sorting_and_rescan(env):
     # Remove the alias copy and re-scan -> it disappears from similar.
     (env["a"] / ".agents/skills/custom-alias/SKILL.md").unlink()
     (env["a"] / ".agents/skills/custom-alias").rmdir()
-    inventory.scan(conn, project="project-a")
+    inventory.scan(conn, project="alpha-repo")
 
     entry_after = next(
         e for e in adoption.inbox(conn, sync_root, project_id=env["a_id"], slug=env["a_slug"])["entries"]
@@ -319,9 +319,9 @@ def test_inbox_uses_unresolved_sync_path(conn, tmp_path, monkeypatch):
     link_sync = tmp_path / "SYNC"
     sync.init({"CHANCHI_SYNC": str(link_sync)}, link=real_sync)
     publish_skill(conn, link_sync, SKILL_NAME, "0.1.0")
-    _, pid = git_project(tmp_path, conn, "project-a")
+    _, pid = git_project(tmp_path, conn, "alpha-repo")
 
-    inbox = adoption.inbox(conn, link_sync, project_id=pid, slug="project-a")
+    inbox = adoption.inbox(conn, link_sync, project_id=pid, slug="alpha-repo")
     assert inbox["entries"][0]["path"] == str(link_sync / "ITEMS" / "skills" / SKILL_NAME)
 
 
@@ -338,7 +338,7 @@ def test_decide_and_inbox_lifecycle_and_project_independence(env):
     )
     assert decided == {
         "id": 1,
-        "project": "project-a",
+        "project": "alpha-repo",
         "item": SKILL_NAME,
         "version": "0.1.0",
         "hash": expected_hash,
@@ -360,7 +360,7 @@ def test_decide_and_inbox_lifecycle_and_project_independence(env):
     assert skill_row["decision"]["hash"] == expected_hash
     assert skill_row["decision"]["audit_id"] == aid
 
-    # Project B's inbox is completely independent of A's decision.
+    # Beta's inbox is completely independent of A's decision.
     inbox_b = adoption.inbox(conn, sync_root, project_id=env["b_id"], slug=env["b_slug"])
     assert [(e["item"], e["state"]) for e in inbox_b["entries"]] == [(AGENT_NAME, "new"), (SKILL_NAME, "new")]
 
@@ -416,7 +416,7 @@ def test_deprecate_and_version_change_stay_deprecate_pending_until_resolved(env)
     res2 = adoption.decide(
         conn, sync_root, project_id=env["a_id"], slug=env["a_slug"],
         item=SKILL_NAME, decision="wrap", version="0.2.0",
-        local="skill-chanchi-project-a-tool-x", reason="wrapped now", audit_id=aid2,
+        local="skill-chanchi-alpha-repo-tool-x", reason="wrapped now", audit_id=aid2,
     )
     assert res2["state"] == "up_to_date"
     assert [e["item"] for e in adoption.inbox(conn, sync_root, project_id=env["a_id"], slug=env["a_slug"])["entries"]] == [
@@ -431,7 +431,7 @@ def test_retirement_flow_replaced_by_last_entry_and_never_decided_omitted(env):
     replacement2 = "skill-chanchi-global-tool-v3"
     publish_skill(conn, sync_root, replacement2, "0.1.0")
 
-    # Project A adopts SKILL_NAME; Project B never decides SKILL_NAME.
+    # Alpha adopts SKILL_NAME; Beta never decides SKILL_NAME.
     aid_a = accepted_adoption_audit(conn, env["a_slug"], SKILL_NAME)
     adoption.decide(
         conn, sync_root, project_id=env["a_id"], slug=env["a_slug"],
@@ -449,13 +449,13 @@ def test_retirement_flow_replaced_by_last_entry_and_never_decided_omitted(env):
     })
     retired_path.write_text(json.dumps(entries, indent=2), encoding="utf-8")
 
-    # Project A sees SKILL_NAME as `retired` with replaced_by = replacement2.
+    # Alpha sees SKILL_NAME as `retired` with replaced_by = replacement2.
     inbox_a = adoption.inbox(conn, sync_root, project_id=env["a_id"], slug=env["a_slug"])
     retired_entry = next(e for e in inbox_a["entries"] if e["item"] == SKILL_NAME)
     assert retired_entry["state"] == "retired"
     assert retired_entry["replaced_by"] == replacement2
 
-    # Project B never decided SKILL_NAME -> absent even with --all!
+    # Beta never decided SKILL_NAME -> absent even with --all!
     inbox_b_all = adoption.inbox(conn, sync_root, project_id=env["b_id"], slug=env["b_slug"], all_=True)
     assert SKILL_NAME not in [e["item"] for e in inbox_b_all["entries"]]
 
@@ -466,7 +466,7 @@ def test_retirement_flow_replaced_by_last_entry_and_never_decided_omitted(env):
             adoption.decide(
                 conn, sync_root, project_id=env["a_id"], slug=env["a_slug"],
                 item=SKILL_NAME, decision=forbidden, version="0.1.0",
-                local="skill-chanchi-project-a-x" if forbidden == "wrap" else None,
+                local="skill-chanchi-alpha-repo-x" if forbidden == "wrap" else None,
                 reason="try forbidden", audit_id=aid_bad,
             )
         assert exc.value.code == "invalid_transition"
@@ -566,7 +566,7 @@ def test_decide_refusals_in_order(env):
     assert err.code == "invalid_value" and err.field == "local"
     err = fail(decision="wrap", local="skill-chanchi-other-x")
     assert err.code == "invalid_value" and err.field == "local"
-    assert "skill-chanchi-project-a-" in err.hint
+    assert "skill-chanchi-alpha-repo-" in err.hint
     err = fail(decision="keep", local=None)
     assert err.code == "invalid_value" and err.field == "local"
     err = fail(decision="deprecate", local=None)
@@ -606,9 +606,9 @@ def test_decide_refusals_in_order(env):
     ok = adoption.decide(
         conn, sync_root, project_id=env["a_id"], slug=env["a_slug"],
         item=SKILL_NAME, decision="wrap", version="0.1.0",
-        local="skill-chanchi-project-a-tool-x", reason="particular rules", audit_id=valid_audit,
+        local="skill-chanchi-alpha-repo-tool-x", reason="particular rules", audit_id=valid_audit,
     )
-    assert ok["local_item"] == "skill-chanchi-project-a-tool-x"
+    assert ok["local_item"] == "skill-chanchi-alpha-repo-tool-x"
     assert ok["state"] == "up_to_date"
 
     err = fail(audit_id=valid_audit)
@@ -627,26 +627,26 @@ def test_cli_scope_detection_and_flag_equivalence_and_errors(env, capsys, monkey
     err_unreg = run_cli(capsys, "items", "inbox", expect=2)["error"]
     assert err_unreg["code"] == "project_not_registered"
 
-    via_flag = run_cli(capsys, "items", "inbox", "--project", "project-a")
+    via_flag = run_cli(capsys, "items", "inbox", "--project", "alpha-repo")
     monkeypatch.chdir(env["a"])
     via_cwd = run_cli(capsys, "items", "inbox")
     assert via_flag == via_cwd
 
     # Decide via CLI and verify stored hash matches items.content_hash
-    aid = accepted_adoption_audit(env["conn"], "project-a", SKILL_NAME)
+    aid = accepted_adoption_audit(env["conn"], "alpha-repo", SKILL_NAME)
     monkeypatch.chdir(outside)
     decided = run_cli(
         capsys, "items", "decide", SKILL_NAME,
         "--decision", "adopt", "--version", "0.1.0", "--reason", "cli ok", "--audit", str(aid),
-        "--project", "project-a",
+        "--project", "alpha-repo",
     )
     expected_hash = items.content_hash(env["sync"] / "ITEMS" / "skills" / SKILL_NAME)
     assert decided["hash"] == expected_hash
     assert decided["state"] == "up_to_date"
 
-    after = run_cli(capsys, "items", "inbox", "--project", "project-a")
+    after = run_cli(capsys, "items", "inbox", "--project", "alpha-repo")
     assert [e["item"] for e in after["entries"]] == [AGENT_NAME]
-    after_all = run_cli(capsys, "items", "inbox", "--all", "--project", "project-a")
+    after_all = run_cli(capsys, "items", "inbox", "--all", "--project", "alpha-repo")
     assert [e["item"] for e in after_all["entries"]] == [AGENT_NAME, SKILL_NAME]
 
     # Without SYNC -> missing_prerequisite
