@@ -3,6 +3,7 @@
 - **Status:** Draft (revised after the real-data gate, owner Revision 5, 2026-11-27)
 - **Revision:** 5
 - **Brief:** [private-work-guard.brief.md](private-work-guard.brief.md)
+- **Revision note (2026-11-28):** The corpus has a second, read-only source: direct symlinks under the main worktree's `external-references/` directory. `corpus_empty` is emitted only when that source yields no item and the registered consumer rows are empty; a registered project is skipped as a reference target only when it has scanned items, including when the database file is missing.
 
 ## Context and threat model
 
@@ -24,20 +25,26 @@ comparisons. Today `tests/test_privacy.py` blocks only (1) home paths and (2) re
 `agent-chanchi-orchestrator` only directs agents to `SYNC/`; the check enforces the invariant.
 
 **Privacy corpus.** Rules (a) `item_path` and (c) `fingerprint` use every **registered consumer** project: rows in
-`project_items` whose `project_id` is not the chanchi source project. The chanchi main worktree is detected by
-comparing the project's path locator with `projects.main_worktree()` (parent of the git common directory). A linked
-worktree of that repository counts as the same project and stays out of the corpus.
+`project_items` whose `project_id` is not the chanchi source project. They also use each direct symlink in the main
+worktree's `external-references/` folder whose resolved target is an existing directory, listed with `inventory.walk`
+at check time (read-only, no registration, no database write, and no link following inside the target). A target
+whose `main_worktree()` is this repository, or whose resolved path equals the path locator of a registered project that has scanned items, is skipped so
+it is counted once. The chanchi main worktree is detected by comparing the project's path locator with
+`projects.main_worktree()` (parent of the git common directory). A linked worktree of that repository counts as the
+same project and stays out of the corpus; a check run there still reads `external-references/` on the main worktree.
 
 Synthetic fixtures register only fake projects (`synthetic-consumer-*` slugs); no real consumer name, path or item
 text appears in the repository.
 
 ## Limits
 
-- **No database or empty consumer corpus.** Rules (a) and (c) are skipped with a `corpus_empty` warning. A CI
-  checkout without an operational database therefore runs no rule that needs a consumer corpus (`item_path`,
-  `fingerprint`). In `--tracked` mode `stand_in_name` does not scan prose. The practical enforcing points are the
-  local `.githooks/pre-commit` hook (staged scan with a normal `CHANCHI_DB`) and `scripts/check` on a developer tree
-  that has scanned consumers — not the GitHub Actions job alone.
+- **No database or empty consumer corpus.** Rules (a) and (c) are skipped with a `corpus_empty` warning only when
+  both sources are empty: the database file is missing or has no consumer rows, and `external-references/` contributes
+  no item (every target is skipped or `inventory.walk` finds none). A symlinked reference is still indexed when the database file is absent. A CI checkout without
+  an operational database and without those symlinks therefore runs no rule that needs a consumer corpus
+  (`item_path`, `fingerprint`). In `--tracked` mode `stand_in_name` does not scan prose. The practical enforcing
+  points are the local `.githooks/pre-commit` hook (staged scan with a normal `CHANCHI_DB`) and `scripts/check` on a
+  developer tree that has scanned consumers or reference symlinks — not the GitHub Actions job alone.
 - **Commit messages and branch names** are not scanned (no `commit-msg` hook).
 - **Already-committed stand-in placeholders** in historical docs are not rewritten; `--tracked` does not report them.
   New uses on added lines are still caught in `--staged`.
@@ -89,9 +96,10 @@ imports `sync`).
 **Database and corpus (read-only).** The check never calls `inventory.scan`, never writes `CHANCHI_DB`, and never calls
 `open_operational()` (which bootstraps). It opens `db.operational_path()` **read-only** when that file exists (same
 existence guard as `_project_names` in `cli.py:530-531`, URI `?mode=ro` as in `db._read_version`). `CHANCHI_DB` still
-selects the path via `operational_path()`. Load `project_items` rows for consumer projects. If the file is missing or
-there are no consumer rows: rules (a) and (c) are **skipped** with `corpus_empty` in `scan_warnings`; rule (b) still
-runs. On `database_busy`, fail closed with the existing code.
+selects the path via `operational_path()`. Load `project_items` rows for consumer projects, and merge items walked from
+direct `external-references/` symlinks on the main worktree. If both sources are empty: rules (a) and (c) are
+**skipped** with `corpus_empty` in `scan_warnings`; rule (b) still runs. On `database_busy`, fail closed with the
+existing code.
 
 **Fingerprint refresh.** Operators run `chanchi items scan` outside the check. Stale rows are a documented limit.
 

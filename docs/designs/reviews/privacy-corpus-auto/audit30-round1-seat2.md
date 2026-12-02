@@ -1,0 +1,10 @@
+VERDICT: PASS WITH FIXES
+
+| id | severity (blocking/major/minor) | where | problem | evidence | fix |
+| --- | --- | --- | --- | --- | --- |
+| D1 | minor | `docs/designs/private-work-guard.md` Privacy corpus paragraph | The paragraph says a symlink target is skipped when its resolved path equals a registered path locator. The code skips that locator only when the registered project already has at least one `project_items` row. | `src/chanchi/privacy.py` `_registered_locator_dirs` requires `registered_at` and `EXISTS (SELECT 1 FROM project_items ...)`. `test_privacy_check_scans_registered_reference_with_no_items` expects `item_path` and `fingerprint` hits for a registered project with zero item rows. | Say the path-locator skip applies only to a registered project that has scanned items. |
+| D2 | minor | `docs/designs/private-work-guard.md` Limits; `FEATURE_MAP.md` corpus line | Both say a direct symlink that resolves to a directory is enough to suppress `corpus_empty`. The check drops that warning only when `inventory.walk` returns at least one item. | `src/chanchi/privacy.py` `_corpus` clears `corpus_empty` only inside `if ref_items`. A scratch symlink to an empty directory left the corpus inactive with `corpus_empty`. A self-symlink resolves to a directory and `test_privacy_check_ignores_dangling_file_and_self_references` still expects `corpus_empty`. | Say `corpus_empty` remains when every directory target is skipped or the walk finds no items. |
+
+Open counts: blocking 0, major 0, minor 2.
+
+Checked at `ef47404`: `uv run pytest -q tests/test_privacy_check.py tests/test_projects.py` passed (84). Missing-database and registered-target cases do not create or rewrite the database and do not change the target tree. `inventory.walk` and `_read_item` do not follow links; a symlink cycle raises `OSError` and is ignored. `projects.detect` returns the main worktree path; `cmd_change_open` stores that path only on insert, and `resolve_project` / `audits.resolve_project_id` still use the slug alone. Findings stay `file`, `line`, `rule`, `detail`, `fix`, and `match_sha256` for fingerprints.

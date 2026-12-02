@@ -200,7 +200,10 @@ def detect(cwd: Path | None = None) -> tuple[str, str]:
     common_dir = _git(target_cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if common_dir and common_dir.endswith("/.git"):
         slug = Path(common_dir).parent.name
-    return slug, str(top)
+    main = main_worktree(target_cwd)
+    if main is None:
+        raise _not_detected()
+    return slug, str(main)
 
 
 def _canonical(path: str | Path) -> Path:

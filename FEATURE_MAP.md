@@ -730,7 +730,7 @@ Covered by: tests/test_privacy_check.py
   are the others. `--counts-only` can combine with any one of them.
 - The check never creates or writes `CHANCHI_DB` and never runs `items scan`. Operators refresh the corpus
   with `chanchi items scan` outside the check. A missing database or no consumer rows skips path and
-  fingerprint rules with `corpus_empty`; stand-ins still run, except `--tracked` does not scan prose for them.
+  fingerprint rules with `corpus_empty` unless direct symlinks under the main worktree's `external-references/` resolve to consumer directories that contain items (read-only; no registration). Stand-ins still run, except `--tracked` does not scan prose for them.
 - `--staged` reports a fingerprint or a stand-in only when it touches an added line. Added, renamed and
   symlink paths, and symlink targets, are scanned too. Deletions, gitlinks and non-UTF-8 blobs are skipped.
 - The fingerprint allowlist is `skills/`, `agents/`, `src/`, `README.md` and `FEATURE_MAP.md` at `HEAD`, never the index or the worktree. Fingerprints run on prose (`.md`, `.mdc`, `.mdx`, `.txt`) only; one-character tokens are dropped before shingling. `item_path` and `stand_in_name` still scan every file.
