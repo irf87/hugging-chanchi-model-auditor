@@ -75,6 +75,13 @@ def _apply_capabilities(
 
 def _model_dict(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
     caps = capabilities_for(conn, row["id"])
+    alias_of = None
+    if row["alias_of_model_id"] is not None:
+        canon = conn.execute(
+            "SELECT agent, model FROM models WHERE id = ?", (row["alias_of_model_id"],)
+        ).fetchone()
+        if canon is not None:
+            alias_of = f"{canon['agent']}:{canon['model']}"
     return {
         "id": row["id"],
         "agent": row["agent"],
@@ -85,6 +92,8 @@ def _model_dict(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
         "active": bool(row["active"]),
         "notes": row["notes"],
         "family": row["family"],
+        "alias_of": alias_of,
+        "alias_effort": row["alias_effort"],
         "created_at": row["created_at"],
         "capabilities": ",".join(f"{name}={caps[name]}" for name in sorted(caps)),
     }
@@ -175,6 +184,149 @@ def list_models(conn: sqlite3.Connection, *, include_inactive: bool = False) -> 
     return [_model_dict(conn, r) for r in conn.execute(query + " ORDER BY agent, model")]
 
 
+def _parse_alias_spec(spec: str, *, field: str) -> modelspec.ModelSpec:
+    parsed = modelspec.parse(spec, field=field)
+    if parsed.effort is not None:
+        raise ChanchiError(
+            "invalid_value",
+            f"{field} must be agent:model without an effort suffix",
+            field=field,
+        )
+    if parsed.agent in taxonomy.PLANNER_ONLY_AGENTS:
+        raise ChanchiError(
+            "invalid_value",
+            "the built-in human:human entry cannot be aliased",
+            field=field,
+        )
+    return parsed
+
+
+def set_alias(
+    conn: sqlite3.Connection,
+    *,
+    spec: str,
+    canonical: str,
+    effort: str | None = None,
+) -> dict:
+    old_parsed = _parse_alias_spec(spec, field="spec")
+    canon_parsed = _parse_alias_spec(canonical, field="canonical")
+    with transaction(conn):
+        old_row = _model_row(conn, old_parsed.agent, old_parsed.model)
+        if old_row is None:
+            raise ChanchiError(
+                "unknown_model",
+                f"{old_parsed.agent}:{old_parsed.model} is not in the catalog",
+                field="spec",
+            )
+        canon_row = _model_row(conn, canon_parsed.agent, canon_parsed.model)
+        if canon_row is None:
+            raise ChanchiError(
+                "unknown_model",
+                f"{canon_parsed.agent}:{canon_parsed.model} is not in the catalog",
+                field="canonical",
+            )
+        if old_row["id"] == canon_row["id"]:
+            raise ChanchiError(
+                "invalid_value",
+                "a model cannot alias itself",
+                field="canonical",
+            )
+        if old_row["agent"] != canon_row["agent"]:
+            raise ChanchiError(
+                "invalid_value",
+                "alias and canonical must share the same agent",
+                field="canonical",
+            )
+        if canon_row["alias_of_model_id"] is not None:
+            raise ChanchiError(
+                "invalid_value",
+                "the canonical model is already an alias",
+                field="canonical",
+            )
+        if conn.execute(
+            "SELECT 1 FROM models WHERE alias_of_model_id = ?", (old_row["id"],)
+        ).fetchone():
+            raise ChanchiError(
+                "invalid_value",
+                "another row already aliases this model",
+                field="spec",
+            )
+        if not canon_row["active"]:
+            raise ChanchiError(
+                "invalid_value",
+                f"{canon_parsed.agent}:{canon_parsed.model} is inactive",
+                field="canonical",
+            )
+        alias_effort: str | None = None
+        if effort is not None:
+            taxonomy.validate_choice("effort", effort, taxonomy.LAUNCH_EFFORTS)
+            if canon_row["efforts"] is None:
+                raise ChanchiError(
+                    "invalid_value",
+                    f"{canon_parsed.agent}:{canon_parsed.model} has no effort list",
+                    field="effort",
+                )
+            allowed = canon_row["efforts"].split(",")
+            if effort not in allowed:
+                raise ChanchiError(
+                    "invalid_value",
+                    f"effort {effort!r} is not supported by the canonical model",
+                    field="effort",
+                    valid_values=allowed,
+                )
+            if conn.execute(
+                "SELECT 1 FROM sessions WHERE executor_model_id = ? "
+                "AND executor_effort IS NOT NULL AND executor_effort != ? LIMIT 1",
+                (old_row["id"], effort),
+            ).fetchone():
+                raise ChanchiError(
+                    "invalid_value",
+                    "recorded executor efforts conflict with this alias effort",
+                    field="effort",
+                )
+            if conn.execute(
+                "SELECT 1 FROM changes WHERE planner_model_id = ? "
+                "AND planner_effort IS NOT NULL AND planner_effort != ? LIMIT 1",
+                (old_row["id"], effort),
+            ).fetchone():
+                raise ChanchiError(
+                    "invalid_value",
+                    "recorded planner efforts conflict with this alias effort",
+                    field="effort",
+                )
+            alias_effort = effort
+        conn.execute(
+            "UPDATE models SET alias_of_model_id = ?, alias_effort = ?, active = 0 WHERE id = ?",
+            (canon_row["id"], alias_effort, old_row["id"]),
+        )
+        row_id = old_row["id"]
+    return _model_dict(conn, conn.execute("SELECT * FROM models WHERE id = ?", (row_id,)).fetchone())
+
+
+def clear_alias(conn: sqlite3.Connection, *, spec: str) -> dict:
+    parsed = _parse_alias_spec(spec, field="spec")
+    with transaction(conn):
+        row = _model_row(conn, parsed.agent, parsed.model)
+        if row is None:
+            raise ChanchiError(
+                "unknown_model",
+                f"{parsed.agent}:{parsed.model} is not in the catalog",
+                field="spec",
+            )
+        if row["alias_of_model_id"] is None:
+            raise ChanchiError(
+                "invalid_value",
+                f"{parsed.agent}:{parsed.model} is not an alias",
+                field="spec",
+            )
+        conn.execute(
+            "UPDATE models SET alias_of_model_id = NULL, alias_effort = NULL WHERE id = ?",
+            (row["id"],),
+        )
+        row_id = row["id"]
+    return _model_dict(conn, conn.execute("SELECT * FROM models WHERE id = ?", (row_id,)).fetchone())
+
+
 def set_model(
     conn: sqlite3.Connection,
     *,
@@ -221,6 +373,29 @@ def set_model(
             raise ChanchiError(
                 "unknown_model", f"{parsed.agent}:{parsed.model} is not in the catalog", field="spec"
             )
+        if active is True and row["alias_of_model_id"] is not None:
+            raise ChanchiError(
+                "invalid_value",
+                f"{parsed.agent}:{parsed.model} is an alias and cannot be reactivated directly",
+                field="active",
+                hint=f"run `chanchi models alias {parsed.agent}:{parsed.model} --clear` first",
+            )
+        if efforts is not None:
+            efforts_csv = _efforts_csv(efforts)
+            refs = conn.execute(
+                "SELECT alias_effort FROM models WHERE alias_of_model_id = ? AND alias_effort IS NOT NULL",
+                (row["id"],),
+            ).fetchall()
+            if efforts_csv is not None:
+                allowed = efforts_csv.split(",")
+                for ref in refs:
+                    if ref["alias_effort"] not in allowed:
+                        raise ChanchiError(
+                            "invalid_value",
+                            "an alias effort is not in the new effort list",
+                            field="efforts",
+                            valid_values=allowed,
+                        )
         if updates:
             assignments = ", ".join(f"{column} = ?" for column in updates)
             conn.execute(f"UPDATE models SET {assignments} WHERE id = ?", (*updates.values(), row["id"]))
@@ -250,6 +425,17 @@ def resolve_model(
             ),
         )
     if not row["active"]:
+        if row["alias_of_model_id"] is not None:
+            canon = conn.execute(
+                "SELECT agent, model FROM models WHERE id = ?", (row["alias_of_model_id"],)
+            ).fetchone()
+            hint_spec = modelspec.format_spec(canon["agent"], canon["model"], row["alias_effort"])
+            raise ChanchiError(
+                "invalid_value",
+                f"model {parsed.agent}:{parsed.model} is inactive (aliased to {hint_spec})",
+                field=role,
+                hint=f"use {hint_spec} instead",
+            )
         raise ChanchiError(
             "invalid_value",
             f"model {parsed.agent}:{parsed.model} is inactive",

@@ -111,7 +111,15 @@ def _seat_numbers(seats: int) -> tuple[int, ...]:
 def _author_family(conn: sqlite3.Connection, author_model_id: int | None) -> str | None:
     if author_model_id is None:
         return None
-    row = conn.execute("SELECT family FROM models WHERE id = ?", (author_model_id,)).fetchone()
+    row = conn.execute(
+        """
+        SELECT CASE WHEN m.alias_of_model_id IS NOT NULL THEN cm.family ELSE m.family END AS family
+        FROM models m
+        LEFT JOIN models cm ON cm.id = m.alias_of_model_id
+        WHERE m.id = ?
+        """,
+        (author_model_id,),
+    ).fetchone()
     return row["family"] if row else None
 
 
@@ -122,7 +130,14 @@ def _author_model_id(conn: sqlite3.Connection, author: str) -> int | None:
     except ChanchiError:
         return None
     row = conn.execute(
-        "SELECT id FROM models WHERE agent = ? AND model = ? AND active = 1", (parsed.agent, parsed.model)
+        """
+        SELECT COALESCE(cm.id, m.id) AS id
+        FROM models m
+        LEFT JOIN models cm ON cm.id = m.alias_of_model_id
+        WHERE m.agent = ? AND m.model = ?
+          AND (m.active = 1 OR (m.alias_of_model_id IS NOT NULL AND cm.active = 1))
+        """,
+        (parsed.agent, parsed.model),
     ).fetchone()
     return row["id"] if row is not None else None
 
@@ -132,20 +147,45 @@ def _author_model_id(conn: sqlite3.Connection, author: str) -> int | None:
 
 def _active_seats(conn: sqlite3.Connection, round_id: int) -> list[sqlite3.Row]:
     return conn.execute(
-        "SELECT s.*, m.agent, m.model, m.family, m.active FROM audit_seats s JOIN models m ON m.id = s.model_id "
-        "WHERE s.round_id = ? AND s.status != 'unavailable' ORDER BY s.seat",
+        """
+        SELECT s.*, m.agent, m.model, m.active,
+               CASE WHEN m.alias_of_model_id IS NOT NULL THEN cm.family ELSE m.family END AS family,
+               COALESCE(cm.id, m.id) AS canonical_model_id,
+               COALESCE(cm.agent, m.agent) AS canonical_agent,
+               COALESCE(cm.model, m.model) AS canonical_model,
+               COALESCE(cm.active, m.active) AS canonical_active,
+               COALESCE(s.effort, m.alias_effort) AS canonical_effort
+        FROM audit_seats s
+        JOIN models m ON m.id = s.model_id
+        LEFT JOIN models cm ON cm.id = m.alias_of_model_id
+        WHERE s.round_id = ? AND s.status != 'unavailable'
+        ORDER BY s.seat
+        """,
         (round_id,),
     ).fetchall()
 
 
 def _unavailable_specs(conn: sqlite3.Connection, audit_id: int) -> set[str]:
     rows = conn.execute(
-        "SELECT m.agent, m.model, s.effort FROM audit_seats s "
-        "JOIN audit_rounds r ON r.id = s.round_id JOIN models m ON m.id = s.model_id "
-        "WHERE r.audit_id = ? AND s.status = 'unavailable'",
+        """
+        SELECT m.agent, m.model, s.effort,
+               COALESCE(cm.agent, m.agent) AS canonical_agent,
+               COALESCE(cm.model, m.model) AS canonical_model,
+               COALESCE(s.effort, m.alias_effort) AS canonical_effort
+        FROM audit_seats s
+        JOIN audit_rounds r ON r.id = s.round_id
+        JOIN models m ON m.id = s.model_id
+        LEFT JOIN models cm ON cm.id = m.alias_of_model_id
+        WHERE r.audit_id = ? AND s.status = 'unavailable'
+        """,
         (audit_id,),
     ).fetchall()
-    return {_spec(r["agent"], r["model"], r["effort"]) for r in rows}
+    blocked: set[str] = set()
+    for r in rows:
+        blocked.add(_spec(r["agent"], r["model"], r["effort"]))
+        if r["canonical_agent"] != r["agent"] or r["canonical_model"] != r["model"]:
+            blocked.add(_spec(r["canonical_agent"], r["canonical_model"], r["canonical_effort"]))
+    return blocked
 
 
 def is_degraded(conn: sqlite3.Connection, round_id: int) -> bool:
@@ -190,7 +230,14 @@ def _candidates(
                 "hint": f"chanchi models add --agent {harness} --model {model} --cost <1-3>",
             }
         elif not row["active"]:
-            skip = {"reason": "inactive", "hint": f"chanchi models set {harness}:{model} --active 1"}
+            if row["alias_of_model_id"] is not None:
+                canon = conn.execute(
+                    "SELECT agent, model FROM models WHERE id = ?", (row["alias_of_model_id"],)
+                ).fetchone()
+                hint_spec = modelspec.format_spec(canon["agent"], canon["model"], row["alias_effort"])
+                skip = {"reason": "inactive", "hint": f"use {hint_spec} instead"}
+            else:
+                skip = {"reason": "inactive", "hint": f"chanchi models set {harness}:{model} --active 1"}
         elif spec in blocked:
             skip = {"reason": "unavailable", "hint": "this auditor was marked unavailable in this audit"}
         elif spec in taken or spec in seen:
@@ -226,7 +273,13 @@ def _fill(
     exhausted. The caller holds the transaction.
     """
     existing = _active_seats(conn, round_id)
-    taken = {_spec(r["agent"], r["model"], r["effort"]) for r in existing}
+    taken: set[str] = set()
+    for r in existing:
+        taken.add(_spec(r["agent"], r["model"], r["effort"]))
+        canon_spec = _spec(r["canonical_agent"], r["canonical_model"], r["canonical_effort"])
+        stored_spec = _spec(r["agent"], r["model"], r["effort"])
+        if canon_spec != stored_spec:
+            taken.add(canon_spec)
     blocked = _unavailable_specs(conn, audit_id)
     usable, skipped = _candidates(conn, roster, taken, blocked, which)
     families = {r["family"] for r in existing if r["family"]}
@@ -973,17 +1026,29 @@ def next_round(
         avoid = _author_family(conn, audit["author_model_id"])
         for seat in _seat_numbers(int(audit["seats"])):
             prev = by_seat.get(seat)
-            if (
-                prev is not None
-                and harnesses.available(prev["agent"], which)
-                and prev["active"]
-                and _spec(prev["agent"], prev["model"], prev["effort"]) not in blocked
-            ):
-                conn.execute(
-                    "INSERT INTO audit_seats (round_id, seat, model_id, effort, status, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, 'assigned', ?, ?)",
-                    (round_id, seat, prev["model_id"], prev["effort"], stamp, stamp),
-                )
+            if prev is not None:
+                stored = _spec(prev["agent"], prev["model"], prev["effort"])
+                canon = _spec(prev["canonical_agent"], prev["canonical_model"], prev["canonical_effort"])
+                if (
+                    harnesses.available(prev["canonical_agent"], which)
+                    and prev["canonical_active"]
+                    and stored not in blocked
+                    and canon not in blocked
+                ):
+                    conn.execute(
+                        "INSERT INTO audit_seats (round_id, seat, model_id, effort, status, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, 'assigned', ?, ?)",
+                        (
+                            round_id,
+                            seat,
+                            prev["canonical_model_id"],
+                            prev["canonical_effort"],
+                            stamp,
+                            stamp,
+                        ),
+                    )
+                else:
+                    to_fill.append(seat)
             else:
                 to_fill.append(seat)
         skipped: list[dict] = []
@@ -1006,8 +1071,15 @@ def next_round(
 def _round_view(conn: sqlite3.Connection, rnd: sqlite3.Row) -> dict:
     seats = []
     rows = conn.execute(
-        "SELECT s.*, m.agent, m.model, m.family FROM audit_seats s JOIN models m ON m.id = s.model_id "
-        "WHERE s.round_id = ? ORDER BY s.seat, s.id",
+        """
+        SELECT s.*, m.agent, m.model,
+               CASE WHEN m.alias_of_model_id IS NOT NULL THEN cm.family ELSE m.family END AS family
+        FROM audit_seats s
+        JOIN models m ON m.id = s.model_id
+        LEFT JOIN models cm ON cm.id = m.alias_of_model_id
+        WHERE s.round_id = ?
+        ORDER BY s.seat, s.id
+        """,
         (rnd["id"],),
     ).fetchall()
     for row in rows:

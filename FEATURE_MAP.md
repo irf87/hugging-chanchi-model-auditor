@@ -34,7 +34,7 @@ Covered by: tests/test_db.py, tests/test_cli.py
 ## models
 
 ### Sub-features
-`models add`, `models list`, `models set`
+`models add`, `models list`, `models set`, `models alias`
 
 ### How to get to it
     export CHANCHI_DB="$(mktemp -d)/chanchi.db"
@@ -45,10 +45,17 @@ Covered by: tests/test_db.py, tests/test_cli.py
     chanchi models set claude:opus --notes "primary planner" --active 1
     chanchi models add --agent agy --model gemini-4-neon-high --cost 2 --efforts high
     chanchi models set agy:gemini-4-neon-high --family google
+    chanchi models add --agent claude --model legacy-sonnet --cost 2 --efforts low,medium,high
+    chanchi models alias claude:legacy-sonnet claude:sonnet --effort medium
+    chanchi models alias claude:legacy-sonnet --clear
+    chanchi models set claude:legacy-sonnet --active 1
 
 ### Evidence
 `models add` returns `ok: true` with `model.spec` `claude:opus`; `models list` includes
 `claude:opus` (alongside seeded `human:human`); `models set` returns the updated `model.notes`.
+`models alias` returns `ok: true` with `model.alias_of` pointing at the canonical spec and
+`model.active` false; `models alias ... --clear` clears `alias_of` while leaving `active` false
+until `models set ... --active 1`.
 Every model carries `family`: `models add` infers it from the model name (`claude:opus` is
 `anthropic`, `agy:gemini-4-neon-high` is `google`; `null` when the name matches no known vendor),
 `--family <slug>` overrides it on `add` and `set`, and a bad slug is `invalid_value` with
@@ -58,6 +65,9 @@ Covered by: tests/test_catalog.py, tests/test_cli.py, tests/test_cli_integration
 ### Gotchas
 - `models set` takes `agent:model` without an effort suffix.
 - `models list` omits inactive models unless `--all` is passed.
+- Merged rating spec is `modelspec.format_spec(canonical_agent, canonical_model, alias_effort)`;
+  `--clear` restores the stats split immediately while the old row stays inactive until
+  `chanchi models set <old> --active 1`.
 - A model with `family: null` never counts as a distinct family in audits: set it with
   `chanchi models set <agent:model> --family <slug>`.
 - Never pass `--capability` to `models add` or `models set`: capability values belong to the owner
