@@ -46,7 +46,7 @@ Covered by: tests/test_db.py, tests/test_cli.py
     chanchi models add --agent agy --model gemini-4-neon-high --cost 2 --efforts high
     chanchi models set agy:gemini-4-neon-high --family google
     chanchi models add --agent claude --model legacy-sonnet --cost 2 --efforts low,medium,high
-    chanchi models alias claude:legacy-sonnet claude:sonnet --effort medium
+    chanchi models alias claude:legacy-sonnet claude:opus --effort medium
     chanchi models alias claude:legacy-sonnet --clear
     chanchi models set claude:legacy-sonnet --active 1
 
@@ -60,12 +60,14 @@ Every model carries `family`: `models add` infers it from the model name (`claud
 `anthropic`, `agy:gemini-4-neon-high` is `google`; `null` when the name matches no known vendor),
 `--family <slug>` overrides it on `add` and `set`, and a bad slug is `invalid_value` with
 `field: "family"`.
-Covered by: tests/test_catalog.py, tests/test_cli.py, tests/test_cli_integration.py
+Covered by: tests/test_catalog.py, tests/test_cli.py, tests/test_cli_integration.py, tests/test_model_aliases_catalog.py, tests/test_model_aliases_scoring.py, tests/test_model_aliases_audits.py
 
 ### Gotchas
 - `models set` takes `agent:model` without an effort suffix.
 - `models list` omits inactive models unless `--all` is passed.
-- Merged rating spec is `modelspec.format_spec(canonical_agent, canonical_model, alias_effort)`;
+- Merged rating effort is the stored effort when present and `alias_effort` when the stored effort is
+  null (`COALESCE(stored_effort, alias_effort)`); the merged spec uses the canonical agent and model
+  with that effort;
   `--clear` restores the stats split immediately while the old row stays inactive until
   `chanchi models set <old> --active 1`.
 - A model with `family: null` never counts as a distinct family in audits: set it with

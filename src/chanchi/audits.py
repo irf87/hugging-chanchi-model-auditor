@@ -1023,6 +1023,7 @@ def next_round(
         blocked = _unavailable_specs(conn, audit_id)
         by_seat = {r["seat"]: r for r in _active_seats(conn, last["id"])}
         to_fill: list[int] = []
+        carried: set[str] = set()
         avoid = _author_family(conn, audit["author_model_id"])
         for seat in _seat_numbers(int(audit["seats"])):
             prev = by_seat.get(seat)
@@ -1034,6 +1035,8 @@ def next_round(
                     and prev["canonical_active"]
                     and stored not in blocked
                     and canon not in blocked
+                    and stored not in carried
+                    and canon not in carried
                 ):
                     conn.execute(
                         "INSERT INTO audit_seats (round_id, seat, model_id, effort, status, created_at, updated_at) "
@@ -1047,6 +1050,8 @@ def next_round(
                             stamp,
                         ),
                     )
+                    carried.add(stored)
+                    carried.add(canon)
                 else:
                     to_fill.append(seat)
             else:

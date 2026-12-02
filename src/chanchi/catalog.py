@@ -382,20 +382,19 @@ def set_model(
             )
         if efforts is not None:
             efforts_csv = _efforts_csv(efforts)
+            allowed = efforts_csv.split(",") if efforts_csv is not None else []
             refs = conn.execute(
                 "SELECT alias_effort FROM models WHERE alias_of_model_id = ? AND alias_effort IS NOT NULL",
                 (row["id"],),
             ).fetchall()
-            if efforts_csv is not None:
-                allowed = efforts_csv.split(",")
-                for ref in refs:
-                    if ref["alias_effort"] not in allowed:
-                        raise ChanchiError(
-                            "invalid_value",
-                            "an alias effort is not in the new effort list",
-                            field="efforts",
-                            valid_values=allowed,
-                        )
+            for ref in refs:
+                if ref["alias_effort"] not in allowed:
+                    raise ChanchiError(
+                        "invalid_value",
+                        "an alias effort is not in the new effort list",
+                        field="efforts",
+                        valid_values=allowed or None,
+                    )
         if updates:
             assignments = ", ".join(f"{column} = ?" for column in updates)
             conn.execute(f"UPDATE models SET {assignments} WHERE id = ?", (*updates.values(), row["id"]))

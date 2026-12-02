@@ -114,3 +114,30 @@ def test_narrowing_canonical_efforts_with_alias(seeded):
     with pytest.raises(ChanchiError) as info:
         catalog.set_model(seeded, spec="claude:sonnet", efforts=["low", "high"])
     assert info.value.field == "efforts"
+
+
+def test_alias_effort_outside_canonical_list(seeded):
+    catalog.add_model(seeded, agent="claude", model="high-only", cost_tier=2, efforts=["high"])
+    _add_old(seeded)
+    with pytest.raises(ChanchiError) as info:
+        catalog.set_alias(seeded, spec="claude:legacy-sonnet", canonical="claude:high-only", effort="low")
+    assert info.value.field == "effort"
+    assert info.value.valid_values == ["high"]
+
+
+def test_clearing_canonical_efforts_with_alias(seeded):
+    _add_old(seeded)
+    catalog.set_alias(seeded, spec="claude:legacy-sonnet", canonical="claude:sonnet", effort="medium")
+    with pytest.raises(ChanchiError) as info:
+        catalog.set_model(seeded, spec="claude:sonnet", efforts=[])
+    assert info.value.field == "efforts"
+
+
+def test_executor_only_effort_conflict(seeded, git_repo):
+    _add_old(seeded)
+    rec = Recorder(seeded)
+    rec.change("c1", planner="human")
+    rec.session("c1", "S1", "claude:legacy-sonnet:low")
+    with pytest.raises(ChanchiError) as info:
+        catalog.set_alias(seeded, spec="claude:legacy-sonnet", canonical="claude:sonnet", effort="high")
+    assert info.value.field == "effort"
