@@ -3,7 +3,7 @@
 - **Status:** Draft (revised after the real-data gate, owner Revision 5, 2026-11-27)
 - **Revision:** 5
 - **Brief:** [private-work-guard.brief.md](private-work-guard.brief.md)
-- **Revision note (2026-11-28):** The corpus has a second, read-only source: direct symlinks under the main worktree's `external-references/` directory. `corpus_empty` is emitted only when that source and the registered consumer rows are both empty, including when the database file is missing.
+- **Revision note (2026-11-28):** The corpus has a second, read-only source: direct symlinks under the main worktree's `external-references/` directory. `corpus_empty` is emitted only when that source yields no item and the registered consumer rows are empty; a registered project is skipped as a reference target only when it has scanned items, including when the database file is missing.
 
 ## Context and threat model
 
@@ -28,7 +28,7 @@ comparisons. Today `tests/test_privacy.py` blocks only (1) home paths and (2) re
 `project_items` whose `project_id` is not the chanchi source project. They also use each direct symlink in the main
 worktree's `external-references/` folder whose resolved target is an existing directory, listed with `inventory.walk`
 at check time (read-only, no registration, no database write, and no link following inside the target). A target
-whose `main_worktree()` is this repository, or whose resolved path equals a registered path locator, is skipped so
+whose `main_worktree()` is this repository, or whose resolved path equals the path locator of a registered project that has scanned items, is skipped so
 it is counted once. The chanchi main worktree is detected by comparing the project's path locator with
 `projects.main_worktree()` (parent of the git common directory). A linked worktree of that repository counts as the
 same project and stays out of the corpus; a check run there still reads `external-references/` on the main worktree.
@@ -40,7 +40,7 @@ text appears in the repository.
 
 - **No database or empty consumer corpus.** Rules (a) and (c) are skipped with a `corpus_empty` warning only when
   both sources are empty: the database file is missing or has no consumer rows, and `external-references/` contributes
-  no directory target. A symlinked reference is still indexed when the database file is absent. A CI checkout without
+  no item (every target is skipped or `inventory.walk` finds none). A symlinked reference is still indexed when the database file is absent. A CI checkout without
   an operational database and without those symlinks therefore runs no rule that needs a consumer corpus
   (`item_path`, `fingerprint`). In `--tracked` mode `stand_in_name` does not scan prose. The practical enforcing
   points are the local `.githooks/pre-commit` hook (staged scan with a normal `CHANCHI_DB`) and `scripts/check` on a
