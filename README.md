@@ -74,7 +74,7 @@ chanchi agents link --user --remove  # remove user wrappers owned by this reposi
 - `agent-chanchi-item-builder` — user-installed builder that turns one stored item proposal into a global item draft in `SYNC/ITEMS`; never publishes and never writes chanchi records.
 
 Launch one with `claude --agent <name>`, `opencode run --agent <name>`, `agy --agent <name>` or
-Cursor (`agent -p --trust --force -- "<prompt>"`). The Cursor desktop app reads
+Cursor (`agent -p --permission-mode bypassPermissions -- "<prompt>"`). The Cursor desktop app reads
 `~/.cursor/agents/`, while the Cursor CLI reads `.cursor/agents/`. Unattended headless lines need
 each harness's permission flags (`AGENTS.md`, Working Conventions); `chanchi audit open` prints
 them. `FEATURE_MAP.md` tells an agent how to reach and verify every command. Design:

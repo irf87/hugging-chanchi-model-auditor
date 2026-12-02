@@ -36,15 +36,36 @@ def test_launch_opencode_keeps_variant_and_ignores_effort():
 
 
 def test_launch_cursor_with_and_without_effort_and_bracketed_model():
-    line = harnesses.launch("cursor", agent="agent-chanchi-auditor", model="gpt-5.4-high", effort="high", prompt="<prompt>")
-    expected = (
-        "agent -p --trust --force --model gpt-5.4-high -- "
+    dirs = ("/tmp/r1", "/tmp/r2")
+    role = (
         '"Follow the agent-chanchi-auditor role (.cursor/agents/agent-chanchi-auditor.md or '
         '~/.cursor/agents/agent-chanchi-auditor.md): <prompt>" < /dev/null'
     )
-    assert line == expected
-    bare = harnesses.launch("cursor", agent="agent-chanchi-auditor", model="gpt-5.4-high", effort=None, prompt="<prompt>")
-    assert bare == expected
+    line = harnesses.launch(
+        "cursor",
+        agent="agent-chanchi-auditor",
+        model="gpt-5.4-high",
+        effort="high",
+        prompt="<prompt>",
+        add_dirs=dirs,
+    )
+    assert line == (
+        "agent -p --permission-mode bypassPermissions --model gpt-5.4-high --reasoning-effort high -- "
+        + role
+    )
+    assert "--add-dir" not in line
+    bare = harnesses.launch(
+        "cursor",
+        agent="agent-chanchi-auditor",
+        model="gpt-5.4-high",
+        effort=None,
+        prompt="<prompt>",
+        add_dirs=dirs,
+    )
+    assert bare == (
+        "agent -p --permission-mode bypassPermissions --model gpt-5.4-high -- " + role
+    )
+    assert "--reasoning-effort" not in bare and "--add-dir" not in bare
     bracketed = harnesses.launch(
         "cursor",
         agent="agent-chanchi-auditor",
@@ -92,7 +113,7 @@ def test_prompt_is_escaped_inside_double_quotes():
         "cursor", agent="agent-chanchi-auditor", model="auto", effort=None, prompt='-dash "hi" $HOME `x` \\'
     )
     assert cursor_line == (
-        "agent -p --trust --force --model auto -- "
+        "agent -p --permission-mode bypassPermissions --model auto -- "
         '"Follow the agent-chanchi-auditor role (.cursor/agents/agent-chanchi-auditor.md or '
         '~/.cursor/agents/agent-chanchi-auditor.md): -dash \\"hi\\" \\$HOME \\`x\\` \\\\" < /dev/null'
     )
@@ -123,9 +144,9 @@ def test_launch_carries_permission_flags_and_add_dirs(key, profile):
         assert " --auto " in line, msg
         assert "--add-dir" not in line
     elif key == "cursor":
-        assert "agent -p --trust --force " in line, msg
-        assert line.count("--add-dir ") == 2
-        assert '--add-dir "/tmp/r1"' in line and '--add-dir "/tmp/r2"' in line
+        assert "agent -p --permission-mode bypassPermissions " in line, msg
+        assert "--reasoning-effort" not in line
+        assert "--add-dir" not in line
         assert " -- " in line
         assert line.endswith("< /dev/null")
 

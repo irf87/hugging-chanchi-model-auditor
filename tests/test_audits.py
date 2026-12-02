@@ -107,6 +107,10 @@ def test_missing_binary_degrades_the_round(cat):
 
 def test_cursor_auditor_seat_uses_agent_binary_and_emits_launch_line(cat):
     catalog.add_model(cat, agent="cursor", model="gpt-5.4-high", cost_tier=2)
+    role = (
+        '"Follow the agent-chanchi-auditor role (.cursor/agents/agent-chanchi-auditor.md or '
+        '~/.cursor/agents/agent-chanchi-auditor.md): <prompt>" < /dev/null'
+    )
     roster = [*sync.BUILTIN_ROSTER, {"harness": "cursor", "model": "gpt-5.4-high", "effort": None}]
     result = open_(cat, roster=roster, which=which_with("claude", "agy", "agent"))
     assert specs(result) == [
@@ -117,10 +121,20 @@ def test_cursor_auditor_seat_uses_agent_binary_and_emits_launch_line(cat):
     assert [s["family"] for s in result["seats"]] == ["anthropic", "google", "openai"]
     assert result["degraded"] is False
     assert result["seats"][2]["launch"] == (
-        'agent -p --trust --force --model gpt-5.4-high --add-dir "<report-dir>" -- '
-        '"Follow the agent-chanchi-auditor role (.cursor/agents/agent-chanchi-auditor.md or '
-        '~/.cursor/agents/agent-chanchi-auditor.md): <prompt>" < /dev/null'
+        "agent -p --permission-mode bypassPermissions --model gpt-5.4-high -- " + role
     )
+    assert "--add-dir" not in result["seats"][2]["launch"]
+    with_effort = open_(
+        cat,
+        roster=[*sync.BUILTIN_ROSTER, {"harness": "cursor", "model": "gpt-5.4-high", "effort": "medium"}],
+        which=which_with("claude", "agy", "agent"),
+    )
+    assert specs(with_effort)[2] == "cursor:gpt-5.4-high:medium"
+    assert with_effort["seats"][2]["launch"] == (
+        "agent -p --permission-mode bypassPermissions --model gpt-5.4-high "
+        "--reasoning-effort medium -- " + role
+    )
+    assert "--add-dir" not in with_effort["seats"][2]["launch"]
 
 
 def test_cursor_missing_agent_binary_hint_names_agent_and_cursor(cat):

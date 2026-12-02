@@ -91,9 +91,9 @@ def launch(
     add_dirs: Iterable[str] = (),
 ) -> str:
     """The headless launch line of a harness, with the permission flags its `profile` needs and an
-    `--add-dir` per entry of `add_dirs` (`claude`, `agy`, and `cursor` emit `--add-dir`, while
-    `opencode` has no such flag and ignores `add_dirs`). `cursor` runs from the workspace root with
-    `--model` passed verbatim (ignoring `effort`). The caller runs it; chanchi never does."""
+    `--add-dir` per entry of `add_dirs` (`claude` and `agy` emit `--add-dir`, while `opencode` and
+    `cursor` ignore `add_dirs`). `cursor` runs from the workspace root with `--model` passed
+    verbatim and `--reasoning-effort` only when `effort` is given. The caller runs it; chanchi never does."""
     _key(key)
     _profile(profile)
     if isinstance(add_dirs, (str, bytes)):
@@ -111,12 +111,14 @@ def launch(
         # opencode run has no --add-dir flag; add_dirs are ignored here.
         return f"opencode run --agent {_arg(agent)} -m {_arg(model)} --auto {_dq(prompt)} < /dev/null"
     if key == "cursor":
+        # cursor refuses --add-dir at session start; add_dirs are ignored here.
         role_prompt = (
             f"Follow the {agent} role "
             f"(.cursor/agents/{agent}.md or ~/.cursor/agents/{agent}.md): {prompt}"
         )
+        effort_flag = f" --reasoning-effort {_arg(effort)}" if effort else ""
         return (
-            f"agent -p --trust --force --model {_arg(model)}{dirs} "
+            f"agent -p --permission-mode bypassPermissions --model {_arg(model)}{effort_flag} "
             f"-- {_dq(role_prompt)} < /dev/null"
         )
     base = split_agy_model(model, effort)
