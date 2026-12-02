@@ -118,6 +118,29 @@ def cmd_models_set(args):
         }
 
 
+def cmd_models_alias(args):
+    with _conn() as conn:
+        if args.clear:
+            if args.canonical is not None or args.effort is not None:
+                raise ChanchiError(
+                    "invalid_value",
+                    "--clear cannot be combined with canonical or --effort",
+                    field="clear",
+                )
+            return {"model": catalog.clear_alias(conn, spec=args.spec)}
+        if args.canonical is None:
+            raise ChanchiError(
+                "invalid_value",
+                "pass the canonical agent:model after the old spec",
+                field="canonical",
+            )
+        return {
+            "model": catalog.set_alias(
+                conn, spec=args.spec, canonical=args.canonical, effort=args.effort
+            )
+        }
+
+
 def cmd_taxonomy_list(args):
     with _conn() as conn:
         return {"taxonomy": taxonomy.describe(), "task_types": catalog.list_task_types(conn)}
@@ -763,6 +786,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--capability", action="append", metavar="NAME=VALUE",
         help="capability setting, e.g. vision=yes (repeatable)",
     )
+    p = leaf(g, "alias", cmd_models_alias, "alias an old catalog row onto a canonical model")
+    p.add_argument("spec", help="old agent:model (no effort)")
+    p.add_argument("canonical", nargs="?", help="canonical agent:model")
+    p.add_argument("--effort", help="effort label to merge ratings under on the canonical model")
+    p.add_argument("--clear", action="store_true", help="remove the alias without reactivating")
 
     g = group("taxonomy", "enums, incident codes and task types")
     leaf(g, "list", cmd_taxonomy_list, "list every enum, incident code, role, weight and task type")

@@ -62,6 +62,24 @@ def test_db_status_and_migrate(capsys, db_env):
     assert ok(capsys, "db", "status")["operational"]["pending"] == 0
 
 
+def test_models_alias_cli(ready):
+    capsys = ready
+    ok(
+        capsys, "models", "add", "--agent", "claude", "--model", "legacy-sonnet",
+        "--cost", "2", "--efforts", "medium",
+    )
+    model = ok(
+        capsys, "models", "alias", "claude:legacy-sonnet", "claude:opus", "--effort", "high"
+    )["model"]
+    assert model["alias_of"] == "claude:opus" and model["active"] is False
+    cleared = ok(capsys, "models", "alias", "claude:legacy-sonnet", "--clear")["model"]
+    assert cleared["alias_of"] is None
+    err = fail(capsys, "models", "alias", "claude:legacy-sonnet", "--clear", "--effort", "high")
+    assert err["field"] == "clear"
+    err = fail(capsys, "models", "alias", "claude:legacy-sonnet")
+    assert err["field"] == "canonical"
+
+
 def test_models_and_taxonomy(ready):
     capsys = ready
     models = ok(capsys, "models", "list")["models"]

@@ -75,12 +75,17 @@ def _mean(values: list[float]) -> float | None:
 # --- executor --------------------------------------------------------------
 
 _SESSIONS_SQL = """
-SELECT s.id, s.change_id, s.session_ref, s.attempt, s.retry_reason, s.executor_effort AS effort,
+SELECT s.id, s.change_id, s.session_ref, s.attempt, s.retry_reason,
+       COALESCE(s.executor_effort, m.alias_effort) AS effort,
        s.task_type, s.complexity, s.tasks_total, s.started_at, s.ended_at, s.verdict,
-       m.agent, m.model, m.cost_tier, p.slug AS project, p.id AS project_id
+       COALESCE(cm.agent, m.agent) AS agent,
+       COALESCE(cm.model, m.model) AS model,
+       COALESCE(cm.cost_tier, m.cost_tier) AS cost_tier,
+       p.slug AS project, p.id AS project_id
 FROM sessions s
 JOIN changes c ON c.id = s.change_id
 JOIN models m ON m.id = s.executor_model_id
+LEFT JOIN models cm ON cm.id = m.alias_of_model_id
 JOIN projects p ON p.id = c.project_id
 ORDER BY s.id
 """
@@ -308,10 +313,15 @@ def planner_records(
     records = []
     for r in conn.execute(
         """
-        SELECT c.id AS change_id, c.ref, c.opened_at, c.planner_effort AS effort,
-               m.agent, m.model, m.cost_tier, p.slug AS project, p.id AS project_id
+        SELECT c.id AS change_id, c.ref, c.opened_at,
+               COALESCE(c.planner_effort, m.alias_effort) AS effort,
+               COALESCE(cm.agent, m.agent) AS agent,
+               COALESCE(cm.model, m.model) AS model,
+               COALESCE(cm.cost_tier, m.cost_tier) AS cost_tier,
+               p.slug AS project, p.id AS project_id
         FROM changes c
         JOIN models m ON m.id = c.planner_model_id
+        LEFT JOIN models cm ON cm.id = m.alias_of_model_id
         JOIN projects p ON p.id = c.project_id
         ORDER BY c.id
         """

@@ -246,3 +246,6 @@ def test_family_must_be_a_kebab_case_slug(conn, bad):
         catalog.set_model(conn, spec="claude:y", family=bad)
     assert (info.value.code, info.value.field) == ("invalid_value", "family")
     assert conn.execute("SELECT COUNT(*) FROM models WHERE model = 'x'").fetchone()[0] == 0
+
+
+# --- model aliases (see also tests/test_model_aliases_catalog.py) ----------
